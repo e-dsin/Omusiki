@@ -85,6 +85,7 @@ export const styles = StyleSheet.create({
     backgroundColor: "rgba(212, 175, 55, 0.14)",
   },
   pillText: { color: colors.goldSoft, fontSize: 11, letterSpacing: 0.6, textTransform: "uppercase" },
+  header: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 },
   tabs: {
     flexDirection: "row",
     borderTopWidth: 1,

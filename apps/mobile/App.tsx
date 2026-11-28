@@ -3,9 +3,10 @@ import { StatusBar } from "expo-status-bar";
 import * as AppleAuthentication from "expo-apple-authentication";
 import * as Google from "expo-auth-session/providers/google";
 import * as WebBrowser from "expo-web-browser";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { GoogleAuthProvider, OAuthProvider, onAuthStateChanged, signInWithCredential } from "firebase/auth";
 import {
+  BackHandler,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -22,31 +23,174 @@ import { firebaseAuth, firebaseReady, signInWithEmail, signOutFirebase, signUpWi
 import { Player } from "./src/Player";
 import { buyStoreProduct } from "./src/purchases";
 import { colors, styles } from "./src/theme";
+import { Intro, Splash, introCount, welcome } from "./src/welcome";
 
 WebBrowser.maybeCompleteAuthSession();
 
 const tokenKey = "omusiki_mobile_token";
+const introKey = "omusiki_intro_seen";
 type Tab = "catalog" | "plans" | "account";
+type Frame = { screen?: string; intro?: number; id?: string };
+
+function frame(): Frame {
+  if (Platform.OS !== "web" || typeof window === "undefined") return {};
+  return (window.history.state ?? {}) as Frame;
+}
 
 export function App() {
   const [ready, setReady] = useState(false);
+  const [introSeen, setIntroSeen] = useState(true);
+  const [introIndex, setIntroIndex] = useState(0);
   const [token, setToken] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("catalog");
   const [openId, setOpenId] = useState<string | null>(null);
+  const opened = useRef(false);
+  const rooted = useRef(false);
+  const settlingLogin = useRef(false);
+  const place = useRef({ openId: null as string | null, token: null as string | null, introSeen: true, introIndex: 0, ready: false });
+  place.current = { openId, token, introSeen, introIndex, ready };
 
   useEffect(() => {
+    const started = Date.now();
+    let active = true;
+
+    async function open(session: string | null) {
+      if (opened.current || !active) return;
+      opened.current = true;
+      const seen = await AsyncStorage.getItem(introKey);
+      const wait = Math.max(0, 1100 - (Date.now() - started));
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (!active) return;
+      if (!firebaseReady) setToken(session);
+      setIntroSeen(seen === "1");
+      setReady(true);
+    }
+
     if (!firebaseReady) {
-      AsyncStorage.getItem(tokenKey).then((value) => {
-        setToken(value);
-        setReady(true);
-      });
+      AsyncStorage.getItem(tokenKey).then((value) => open(value));
+      return () => {
+        active = false;
+      };
+    }
+    const unsubscribe = onAuthStateChanged(firebaseAuth(), async (user) => {
+      const session = user ? await user.getIdToken() : null;
+      if (!active) return;
+      setToken(session);
+      open(session);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!ready || Platform.OS !== "web" || rooted.current) return;
+    rooted.current = true;
+    const now = place.current;
+    const screen = now.token ? "app" : now.introSeen ? "login" : "intro";
+    window.history.replaceState({ screen, intro: now.introIndex }, "");
+  }, [ready]);
+
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    function onPop() {
+      if (settlingLogin.current) {
+        settlingLogin.current = false;
+        window.history.replaceState({ screen: "login" }, "");
+        setIntroSeen(true);
+        return;
+      }
+      const state = frame();
+      if (state.screen === "title" && state.id) {
+        setOpenId(state.id);
+        return;
+      }
+      setOpenId(null);
+      if (state.screen === "intro") {
+        setIntroIndex(state.intro ?? 0);
+        setIntroSeen(false);
+        AsyncStorage.removeItem(introKey).catch(() => undefined);
+        return;
+      }
+      if (state.screen === "login") {
+        setIntroSeen(true);
+        AsyncStorage.setItem(introKey, "1").catch(() => undefined);
+      }
+    }
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      const now = place.current;
+      if (!now.ready) return false;
+      if (now.openId) {
+        setOpenId(null);
+        return true;
+      }
+      if (!now.token && !now.introSeen && now.introIndex > 0) {
+        setIntroIndex(now.introIndex - 1);
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, []);
+
+  function openTitle(id: string) {
+    if (Platform.OS === "web") window.history.pushState({ screen: "title", id }, "");
+    setOpenId(id);
+  }
+
+  function closeTitle() {
+    if (Platform.OS === "web" && frame().screen === "title") {
+      window.history.back();
       return;
     }
-    return onAuthStateChanged(firebaseAuth(), async (user) => {
-      setToken(user ? await user.getIdToken() : null);
-      setReady(true);
-    });
-  }, []);
+    setOpenId(null);
+  }
+
+  function selectTab(id: Tab) {
+    setTab(id);
+    if (place.current.openId) closeTitle();
+  }
+
+  function advanceIntro() {
+    const now = place.current;
+    if (now.introIndex >= introCount - 1) {
+      finishIntro();
+      return;
+    }
+    const next = now.introIndex + 1;
+    setIntroIndex(next);
+    if (Platform.OS === "web") window.history.pushState({ screen: "intro", intro: next }, "");
+  }
+
+  function retreatIntro() {
+    const now = place.current;
+    if (now.introIndex <= 0) return;
+    if (Platform.OS === "web" && frame().screen === "intro" && (frame().intro ?? 0) > 0) {
+      window.history.back();
+      return;
+    }
+    setIntroIndex(now.introIndex - 1);
+  }
+
+  async function finishIntro() {
+    await AsyncStorage.setItem(introKey, "1");
+    setIntroSeen(true);
+    if (Platform.OS !== "web") return;
+    const steps = place.current.introIndex;
+    if (steps > 0) {
+      settlingLogin.current = true;
+      window.history.go(-steps);
+      return;
+    }
+    window.history.replaceState({ screen: "login" }, "");
+  }
 
   async function acceptToken(value: string) {
     if (!firebaseReady) await AsyncStorage.setItem(tokenKey, value);
@@ -61,16 +205,9 @@ export function App() {
     setTab("catalog");
   }
 
-  if (!ready) {
-    return (
-      <SafeAreaView style={styles.screen}>
-        <View style={styles.body}>
-          <Text style={styles.title}>Ô musiki</Text>
-        </View>
-        <StatusBar style="light" />
-      </SafeAreaView>
-    );
-  }
+  if (!ready) return <Splash />;
+
+  if (!token && !introSeen) return <Intro index={introIndex} onBack={retreatIntro} onNext={advanceIntro} onDone={finishIntro} />;
 
   if (!token) {
     return firebaseReady ? <FirebaseGate onToken={acceptToken} /> : <DevGate onToken={acceptToken} />;
@@ -80,30 +217,28 @@ export function App() {
     <SafeAreaView style={styles.screen}>
       <View style={{ flex: 1, minHeight: 0 }}>
         {openId ? (
-          <TitleScreen token={token} id={openId} onBack={() => setOpenId(null)} />
+          <TitleScreen token={token} id={openId} onBack={closeTitle} />
         ) : tab === "catalog" ? (
-          <Catalog token={token} onOpen={setOpenId} />
+          <Catalog token={token} onOpen={openTitle} />
         ) : tab === "plans" ? (
           <Plans token={token} />
         ) : (
           <Account token={token} onSignOut={signOut} />
         )}
       </View>
-      {!openId && (
-        <View style={styles.tabs}>
-          {(
-            [
-              ["catalog", "Catalogue"],
-              ["plans", "Abonnement"],
-              ["account", "Compte"],
-            ] as const
-          ).map(([id, label]) => (
-            <Pressable key={id} style={styles.tab} onPress={() => setTab(id)}>
-              <Text style={tab === id ? styles.tabOn : styles.tabOff}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
-      )}
+      <View style={styles.tabs}>
+        {(
+          [
+            ["catalog", "Catalogue"],
+            ["plans", "Abonnement"],
+            ["account", "Compte"],
+          ] as const
+        ).map(([id, label]) => (
+          <Pressable key={id} accessibilityRole="button" accessibilityLabel={label} style={styles.tab} onPress={() => selectTab(id)}>
+            <Text style={!openId && tab === id ? styles.tabOn : styles.tabOff}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
       <StatusBar style="light" />
     </SafeAreaView>
   );
@@ -131,7 +266,7 @@ function DevGate({ onToken }: { onToken: (token: string) => void }) {
     <AuthShell message={message}>
       <Field label="Nom" value={name} onChangeText={setName} placeholder="Votre nom" />
       <Field label="Email" value={email} onChangeText={setEmail} placeholder="vous@exemple.com" keyboard="email-address" />
-      <Pressable style={styles.primary} onPress={submit}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Entrer" style={styles.primary} onPress={submit}>
         <Text style={styles.primaryText}>Entrer</Text>
       </Pressable>
     </AuthShell>
@@ -193,10 +328,10 @@ function FirebaseGate({ onToken }: { onToken: (token: string) => void }) {
       {creating && <Field label="Nom" value={name} onChangeText={setName} placeholder="Votre nom" />}
       <Field label="Email" value={email} onChangeText={setEmail} placeholder="vous@exemple.com" keyboard="email-address" />
       <Field label="Mot de passe" value={password} onChangeText={setPassword} placeholder="6 caractères minimum" secure />
-      <Pressable style={styles.primary} onPress={submit}>
+      <Pressable accessibilityRole="button" accessibilityLabel={creating ? "Créer un compte" : "Entrer"} style={styles.primary} onPress={submit}>
         <Text style={styles.primaryText}>{creating ? "Créer un compte" : "Entrer"}</Text>
       </Pressable>
-      <Pressable style={styles.ghost} onPress={() => setCreating((value) => !value)}>
+      <Pressable accessibilityRole="button" style={styles.ghost} onPress={() => setCreating((value) => !value)}>
         <Text style={styles.ghostText}>{creating ? "J'ai déjà un compte" : "Créer un compte"}</Text>
       </Pressable>
       {googleConfigured && (
@@ -217,15 +352,17 @@ function AuthShell({ message, children }: { message: string; children: ReactNode
   return (
     <SafeAreaView style={styles.screen}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-        <ScrollView contentContainerStyle={styles.body}>
-          <View style={styles.brandRow}>
-            <View style={styles.mark}><Text style={styles.markText}>Ô</Text></View>
+        <ScrollView contentContainerStyle={welcome.loginScroll} keyboardShouldPersistTaps="handled">
+          <View style={welcome.brandBlock}>
+            <View style={welcome.markLg}><Text style={welcome.markLgText}>Ô</Text></View>
             <Text style={styles.eyebrow}>Streaming africain</Text>
+            <Text style={welcome.wordmark}>Ô musiki</Text>
+            <Text style={[styles.lede, { textAlign: "center" }]}>Entrez pour écouter le continent.</Text>
           </View>
-          <Text style={styles.title}>Ô musiki</Text>
-          <Text style={styles.lede}>Makossa, Afrobeat, Rumba et les sons du continent.</Text>
-          {message ? <Text style={styles.notice}>{message}</Text> : null}
-          {children}
+          <View style={welcome.card}>
+            {message ? <Text style={styles.notice}>{message}</Text> : null}
+            {children}
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
       <StatusBar style="light" />
@@ -372,8 +509,13 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.body}>
-      <Pressable onPress={onBack}><Text style={styles.ghostText}>Retour</Text></Pressable>
+    <View style={{ flex: 1 }}>
+      <View style={styles.header}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Retour" onPress={onBack} hitSlop={8}>
+          <Text style={styles.ghostText}>Retour</Text>
+        </Pressable>
+      </View>
+      <ScrollView contentContainerStyle={styles.body}>
       {message ? <Text style={styles.notice}>{message}</Text> : null}
       {title && (
         <View style={{ gap: 12 }}>
@@ -400,7 +542,8 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
           </Pressable>
         </View>
       )}
-    </ScrollView>
+      </ScrollView>
+    </View>
   );
 }
 
