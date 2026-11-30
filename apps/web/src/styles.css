@@ -120,6 +120,24 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 0.85rem; }
 .accept input { width: auto; margin-top: 2px; accent-color: #e254d4; }
 .accept a { color: var(--gold-2); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
+button.is-busy, button.is-busy:disabled {
+  opacity: 1;
+  cursor: progress;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+a[aria-disabled="true"] { pointer-events: none; opacity: 0.45; }
 .legal {
   min-height: 100vh;
   padding: 32px 20px 64px;

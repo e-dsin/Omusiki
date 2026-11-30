@@ -54,6 +54,7 @@ export function App() {
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
   const [accepted, setAccepted] = useState(false);
+  const [pending, setPending] = useState<null | "email" | "google" | "apple">(null);
 
   useEffect(() => {
     if (!firebaseReady) return;
@@ -81,16 +82,19 @@ export function App() {
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending) return;
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email") || "");
     const password = String(form.get("password") || "");
     const displayName = String(form.get("name") || "");
+    if (firebaseReady && creating && !accepted) {
+      setMessage("Acceptez les conditions et la politique de confidentialité pour créer un compte.");
+      return;
+    }
+    setMessage("");
+    setPending("email");
     try {
       if (firebaseReady) {
-        if (creating && !accepted) {
-          setMessage("Acceptez les conditions et la politique de confidentialité pour créer un compte.");
-          return;
-        }
         setToken(
           creating
             ? await signUpWithEmail(email, password, displayName)
@@ -106,18 +110,25 @@ export function App() {
       setToken(session.token);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Connexion impossible");
+    } finally {
+      setPending(null);
     }
   }
 
   async function social(kind: "google" | "apple") {
+    if (pending) return;
     if (!accepted) {
       setMessage("Acceptez les conditions et la politique de confidentialité pour créer un compte.");
       return;
     }
+    setMessage("");
+    setPending(kind);
     try {
       setToken(kind === "google" ? await signInWithGoogle() : await signInWithApple());
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Connexion impossible");
+    } finally {
+      setPending(null);
     }
   }
 
@@ -170,36 +181,45 @@ export function App() {
           </div>
           <p className="lede">Makossa, Afrobeat, Rumba et les sons du continent. Entrez pour écouter.</p>
           {message && <p className="banner">{message}</p>}
-          <form onSubmit={signIn}>
+          <form onSubmit={signIn} aria-busy={pending !== null}>
             {creating && (
               <label>
                 Nom
-                <input name="name" placeholder="Votre nom" required={creating} />
+                <input name="name" placeholder="Votre nom" required={creating} disabled={pending !== null} />
               </label>
             )}
             <label>
               Email
-              <input name="email" type="email" placeholder="vous@exemple.com" required />
+              <input name="email" type="email" placeholder="vous@exemple.com" required disabled={pending !== null} />
             </label>
             {firebaseReady && (
               <label>
                 Mot de passe
-                <input name="password" type="password" placeholder="6 caractères minimum" required minLength={6} />
+                <input name="password" type="password" placeholder="6 caractères minimum" required minLength={6} disabled={pending !== null} />
               </label>
             )}
-            {creating && <AcceptTerms accepted={accepted} onChange={setAccepted} required />}
-            <button className="primary" type="submit">{creating ? "Créer un compte" : "Entrer"}</button>
+            {creating && <AcceptTerms accepted={accepted} onChange={setAccepted} required disabled={pending !== null} />}
+            <button className={pending === "email" ? "primary is-busy" : "primary"} type="submit" disabled={pending !== null}>
+              {pending === "email" && <Spinner />}
+              {pending === "email" ? (creating ? "Création du compte…" : "Connexion…") : (creating ? "Créer un compte" : "Entrer")}
+            </button>
             {firebaseReady && (
-              <a className="ghost" href={creating ? "/connexion" : "/inscription"}>
+              <a className="ghost" href={creating ? "/connexion" : "/inscription"} aria-disabled={pending !== null}>
                 {creating ? "J'ai déjà un compte" : "Créer un compte"}
               </a>
             )}
           </form>
           {firebaseReady && (
             <div className="social">
-              {!creating && <AcceptTerms accepted={accepted} onChange={setAccepted} />}
-              <button className="ghost" type="button" disabled={!accepted} onClick={() => social("google")}>Continuer avec Google</button>
-              <button className="ghost" type="button" disabled={!accepted} onClick={() => social("apple")}>Continuer avec Apple</button>
+              {!creating && <AcceptTerms accepted={accepted} onChange={setAccepted} disabled={pending !== null} />}
+              <button className={pending === "google" ? "ghost is-busy" : "ghost"} type="button" disabled={!accepted || pending !== null} onClick={() => social("google")}>
+                {pending === "google" && <Spinner />}
+                {pending === "google" ? "Connexion avec Google…" : "Continuer avec Google"}
+              </button>
+              <button className={pending === "apple" ? "ghost is-busy" : "ghost"} type="button" disabled={!accepted || pending !== null} onClick={() => social("apple")}>
+                {pending === "apple" && <Spinner />}
+                {pending === "apple" ? "Connexion avec Apple…" : "Continuer avec Apple"}
+              </button>
             </div>
           )}
           <LegalLinks />
@@ -300,14 +320,20 @@ function accessLabel(access: string) {
   return "Abonnement";
 }
 
+function Spinner() {
+  return <span className="spinner" aria-hidden="true" />;
+}
+
 function AcceptTerms({
   accepted,
   onChange,
   required = false,
+  disabled = false,
 }: {
   accepted: boolean;
   onChange: (accepted: boolean) => void;
   required?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <label className="accept">
@@ -315,6 +341,7 @@ function AcceptTerms({
         type="checkbox"
         checked={accepted}
         required={required}
+        disabled={disabled}
         onInvalid={(event) => {
           event.currentTarget.setCustomValidity(
             "Acceptez les conditions et la politique de confidentialité pour créer un compte."
