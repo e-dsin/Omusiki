@@ -40,7 +40,7 @@ function Stage({ photo, dim, children }: { photo: ImageSourcePropType; dim: numb
   return (
     <View style={welcome.stage}>
       <Image source={photo} resizeMode="cover" style={welcome.photo} />
-      <View style={[welcome.veil, { backgroundColor: `rgba(12, 11, 9, ${dim})` }]}>
+      <View style={[welcome.veil, { backgroundColor: `rgba(20, 10, 34, ${dim})` }]}>
         <SafeAreaView style={welcome.fill}>{children}</SafeAreaView>
       </View>
       <StatusBar style="light" />
@@ -166,7 +166,7 @@ export const welcome = {
     backgroundColor: colors.panel,
   },
   markLgText: { color: colors.goldSoft, fontSize: 40 },
-  wordmark: { color: colors.ink, fontSize: 36, fontWeight: "700" as const },
+  wordmark: { color: colors.goldSoft, fontSize: 36, fontWeight: "700" as const },
   loginScroll: {
     flexGrow: 1,
     justifyContent: "center" as const,
@@ -200,6 +200,6 @@ export const welcome = {
   introActions: { flexDirection: "row" as const, gap: 12 },
   introAction: { flex: 1 },
   dots: { flexDirection: "row" as const, gap: 8 },
-  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: "rgba(212, 175, 55, 0.28)" },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: "rgba(226, 84, 212, 0.35)" },
   dotOn: { width: 22, height: 8, borderRadius: 4, backgroundColor: colors.gold },
 };

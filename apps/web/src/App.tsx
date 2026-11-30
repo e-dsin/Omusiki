@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import { api } from "./api";
+import { Landing } from "./landing";
+import { LegalLinks, legalPage } from "./legal";
 import {
   firebaseAuth,
   firebaseReady,
@@ -41,7 +43,8 @@ interface Playback {
 
 export function App() {
   const [token, setToken] = useState(firebaseReady ? null : localStorage.getItem("omusiki_token"));
-  const [creating, setCreating] = useState(false);
+  const path = window.location.pathname;
+  const creating = path === "/inscription";
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [titles, setTitles] = useState<Title[]>([]);
   const [query, setQuery] = useState("");
@@ -50,6 +53,7 @@ export function App() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
+  const [accepted, setAccepted] = useState(false);
 
   useEffect(() => {
     if (!firebaseReady) return;
@@ -57,6 +61,13 @@ export function App() {
       setToken(user ? await remember(user) : null);
     });
   }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    if (path === "/connexion" || path === "/inscription") {
+      window.history.replaceState(null, "", "/");
+    }
+  }, [token, path]);
 
   useEffect(() => {
     if (!token) return;
@@ -76,6 +87,10 @@ export function App() {
     const displayName = String(form.get("name") || "");
     try {
       if (firebaseReady) {
+        if (creating && !accepted) {
+          setMessage("Acceptez les conditions et la politique de confidentialité pour créer un compte.");
+          return;
+        }
         setToken(
           creating
             ? await signUpWithEmail(email, password, displayName)
@@ -95,6 +110,10 @@ export function App() {
   }
 
   async function social(kind: "google" | "apple") {
+    if (!accepted) {
+      setMessage("Acceptez les conditions et la politique de confidentialité pour créer un compte.");
+      return;
+    }
     try {
       setToken(kind === "google" ? await signInWithGoogle() : await signInWithApple());
     } catch (error) {
@@ -133,10 +152,17 @@ export function App() {
     setViewer(updated);
   }
 
+  const page = legalPage(path);
+  if (page) return page;
+
+  const signingIn = path === "/connexion" || path === "/inscription";
+  if (!token && !signingIn) return <Landing />;
+
   if (!token) {
     return (
       <main className="gate">
         <section className="gate-card">
+          <a className="legal-back" href="/">← Accueil</a>
           <span className="mark" aria-hidden="true">Ô</span>
           <div>
             <p className="eyebrow">Streaming africain</p>
@@ -161,19 +187,22 @@ export function App() {
                 <input name="password" type="password" placeholder="6 caractères minimum" required minLength={6} />
               </label>
             )}
+            {creating && <AcceptTerms accepted={accepted} onChange={setAccepted} required />}
             <button className="primary" type="submit">{creating ? "Créer un compte" : "Entrer"}</button>
             {firebaseReady && (
-              <button className="ghost" type="button" onClick={() => setCreating((value) => !value)}>
+              <a className="ghost" href={creating ? "/connexion" : "/inscription"}>
                 {creating ? "J'ai déjà un compte" : "Créer un compte"}
-              </button>
+              </a>
             )}
           </form>
           {firebaseReady && (
             <div className="social">
-              <button className="ghost" type="button" onClick={() => social("google")}>Continuer avec Google</button>
-              <button className="ghost" type="button" onClick={() => social("apple")}>Continuer avec Apple</button>
+              {!creating && <AcceptTerms accepted={accepted} onChange={setAccepted} />}
+              <button className="ghost" type="button" disabled={!accepted} onClick={() => social("google")}>Continuer avec Google</button>
+              <button className="ghost" type="button" disabled={!accepted} onClick={() => social("apple")}>Continuer avec Apple</button>
             </div>
           )}
+          <LegalLinks />
         </section>
       </main>
     );
@@ -259,6 +288,7 @@ export function App() {
           </label>
           <button className="primary" type="submit">Enregistrer</button>
         </form>
+        <LegalLinks />
       </main>
     </div>
   );
@@ -268,4 +298,36 @@ function accessLabel(access: string) {
   if (access === "FREE") return "Gratuit";
   if (access === "PURCHASE") return "Achat";
   return "Abonnement";
+}
+
+function AcceptTerms({
+  accepted,
+  onChange,
+  required = false,
+}: {
+  accepted: boolean;
+  onChange: (accepted: boolean) => void;
+  required?: boolean;
+}) {
+  return (
+    <label className="accept">
+      <input
+        type="checkbox"
+        checked={accepted}
+        required={required}
+        onInvalid={(event) => {
+          event.currentTarget.setCustomValidity(
+            "Acceptez les conditions et la politique de confidentialité pour créer un compte."
+          );
+        }}
+        onChange={(event) => {
+          event.currentTarget.setCustomValidity("");
+          onChange(event.target.checked);
+        }}
+      />
+      <span>
+        J'accepte les <a href="/conditions">conditions d'utilisation</a> et la <a href="/confidentialite">politique de confidentialité</a>.
+      </span>
+    </label>
+  );
 }

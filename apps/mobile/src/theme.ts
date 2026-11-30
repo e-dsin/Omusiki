@@ -1,15 +1,15 @@
 import { StyleSheet } from "react-native";
 
 export const colors = {
-  bg: "#0c0b09",
-  panel: "#18160f",
-  side: "#141310",
-  ink: "#f4efe4",
-  muted: "#a39886",
-  line: "rgba(212, 175, 55, 0.28)",
-  gold: "#d4af37",
-  goldSoft: "#f0d78c",
-  inkOnGold: "#241c08",
+  bg: "#140a22",
+  panel: "#1e1433",
+  side: "#160d26",
+  ink: "#f7f2fc",
+  muted: "#b7a6c9",
+  line: "rgba(226, 84, 212, 0.34)",
+  gold: "#e254d4",
+  goldSoft: "#f3b4ea",
+  inkOnGold: "#ffffff",
 };
 
 export const styles = StyleSheet.create({
@@ -34,7 +34,7 @@ export const styles = StyleSheet.create({
   notice: {
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: "rgba(212, 175, 55, 0.12)",
+    backgroundColor: "rgba(226, 84, 212, 0.14)",
     color: colors.goldSoft,
     borderRadius: 10,
     padding: 10,
@@ -52,7 +52,7 @@ export const styles = StyleSheet.create({
   },
   primary: {
     backgroundColor: colors.gold,
-    borderRadius: 10,
+    borderRadius: 999,
     paddingVertical: 12,
     paddingHorizontal: 14,
     alignItems: "center",
@@ -61,7 +61,7 @@ export const styles = StyleSheet.create({
   ghost: {
     borderWidth: 1,
     borderColor: colors.line,
-    borderRadius: 10,
+    borderRadius: 999,
     paddingVertical: 12,
     paddingHorizontal: 14,
     alignItems: "center",
@@ -82,7 +82,9 @@ export const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    backgroundColor: "rgba(212, 175, 55, 0.14)",
+    backgroundColor: "transparent",
+    borderWidth: 1,
+    borderColor: colors.line,
   },
   pillText: { color: colors.goldSoft, fontSize: 11, letterSpacing: 0.6, textTransform: "uppercase" },
   header: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 4 },
