@@ -8,7 +8,7 @@ import {
   signOutFirebase,
   sendPasswordReset,
 } from "./firebase";
-import { accessLabel, api, roleLabel, statusLabel, type ArtistAccount, type Tier, type Title, type Viewer } from "./api";
+import { accessLabel, api, roleLabel, statusLabel, type ArtistAccount, type ConcertDraft, type RevenueSetting, type Tier, type Title, type Viewer, type WalletView } from "./api";
 
 export function App() {
   const [token, setToken] = useState(firebaseReady ? null : localStorage.getItem("omusiki_cms_token"));
@@ -18,15 +18,21 @@ export function App() {
   const [titles, setTitles] = useState<Title[]>([]);
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [artists, setArtists] = useState<ArtistAccount[]>([]);
+  const [revenue, setRevenue] = useState<RevenueSetting | null>(null);
+  const [wallet, setWallet] = useState<WalletView | null>(null);
+  const [concerts, setConcerts] = useState<ConcertDraft[]>([]);
   const [message, setMessage] = useState("");
   const [page, setPage] = useState(currentPage);
 
   async function refresh() {
     const me = await api<Viewer>("/api/me");
-    const [studio, priceTiers, roster] = await Promise.all([
+    const [studio, priceTiers, roster, setting, artistWallet, artistConcerts] = await Promise.all([
       api<Title[]>("/api/studio/titles"),
       api<Tier[]>("/api/price-tiers"),
       me.role === "ADMIN" ? api<ArtistAccount[]>("/api/admin/artists") : Promise.resolve([]),
+      me.role === "ADMIN" ? api<RevenueSetting>("/api/admin/revenue").catch(() => null) : Promise.resolve(null),
+      me.role === "ARTIST" ? api<WalletView>("/api/studio/wallet").catch(() => null) : Promise.resolve(null),
+      me.role === "ARTIST" ? api<ConcertDraft[]>("/api/studio/concerts").catch(() => []) : Promise.resolve([]),
     ]);
     setViewer(me);
     setAccountName(me.name);
@@ -34,6 +40,9 @@ export function App() {
     setTitles(studio);
     setTiers(priceTiers);
     setArtists(roster);
+    setRevenue(setting);
+    setWallet(artistWallet);
+    setConcerts(artistConcerts);
   }
 
   useEffect(() => {
@@ -52,6 +61,14 @@ export function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  useEffect(() => {
+    if (!viewer) return;
+    const allowed = viewer.role === "ADMIN"
+      ? ["/", "/titles", "/artists", "/prices", "/revenue"]
+      : ["/", "/titles", "/deposit", "/concerts", "/wallet", "/account"];
+    if (!allowed.includes(page)) location.hash = "#/";
+  }, [viewer, page]);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -94,6 +111,46 @@ export function App() {
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Création impossible");
+    }
+  }
+
+  async function saveRevenue(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      const saved = await api<RevenueSetting>("/api/admin/revenue", {
+        method: "PATCH",
+        body: JSON.stringify({
+          artistSharePercent: Number(form.get("artistSharePercent")),
+          viewValueCents: Number(form.get("viewValueCents")),
+        }),
+      });
+      setRevenue(saved);
+      setMessage("Part artiste enregistrée");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Enregistrement impossible");
+    }
+  }
+
+  async function createConcert(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api("/api/studio/concerts", {
+        method: "POST",
+        body: JSON.stringify({
+          name: form.get("name"),
+          description: form.get("description"),
+          startsAt: form.get("startsAt"),
+          ticketPriceCents: Number(form.get("ticketPriceCents")),
+          streamUrl: form.get("streamUrl"),
+        }),
+      });
+      setMessage("Concert publié");
+      event.currentTarget.reset();
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Publication impossible");
     }
   }
 
@@ -243,18 +300,16 @@ export function App() {
         ["/titles", "Titres"],
         ["/artists", "Artistes"],
         ["/prices", "Paliers"],
+        ["/revenue", "Revenus"],
       ]
     : [
         ["/", "Tableau de bord"],
         ["/titles", "Titres"],
         ["/deposit", "Déposer"],
+        ["/concerts", "Concerts"],
+        ["/wallet", "Portefeuille"],
         ["/account", "Compte"],
       ];
-  useEffect(() => {
-    if (!viewer) return;
-    const allowed = admin ? ["/", "/titles", "/artists", "/prices"] : ["/", "/titles", "/deposit", "/account"];
-    if (!allowed.includes(page)) location.hash = "#/";
-  }, [viewer, admin, page]);
 
   const submitted = titles.filter((title) => title.status === "SUBMITTED").length;
   const approved = titles.filter((title) => title.status === "APPROVED").length;
@@ -290,6 +345,53 @@ export function App() {
           <button className="primary" type="submit">Créer le palier</button>
         </form>
         <TierTable tiers={tiers} />
+      </Page>
+    );
+  } else if (page === "/revenue" && admin && revenue) {
+    content = (
+      <Page title="Revenus artistes" lede="Chaque écoute complète crédite l'artiste de ce pourcentage de la valeur d'une écoute. Le même pourcentage s'applique au prix d'un billet de concert.">
+        <form className="panel form" onSubmit={saveRevenue}>
+          <label>Part artiste (%)<input name="artistSharePercent" type="number" min={0} max={100} defaultValue={revenue.artistSharePercent} required /></label>
+          <label>Valeur d'une écoute (centimes)<input name="viewValueCents" type="number" min={0} defaultValue={revenue.viewValueCents} required /></label>
+          <button className="primary" type="submit">Enregistrer</button>
+        </form>
+      </Page>
+    );
+  } else if (page === "/wallet" && !admin && wallet) {
+    content = (
+      <Page title="Portefeuille" lede={`Chaque écoute vous reverse ${wallet.sharePercent} % de ${(wallet.viewValueCents / 100).toFixed(2)} ${wallet.currency.toUpperCase()}.`}>
+        <section className="stats">
+          <Stat label="Solde" value={`${(wallet.balanceCents / 100).toFixed(2)} ${wallet.currency.toUpperCase()}`} />
+        </section>
+        <Block title="Derniers crédits">
+          {wallet.entries.length === 0 && <p className="empty">Aucune écoute créditée.</p>}
+          <ul>
+            {wallet.entries.map((entry) => (
+              <li key={entry.id}>{(entry.amountCents / 100).toFixed(2)} {wallet.currency.toUpperCase()} · {entry.sharePercent} % · {new Date(entry.createdAt).toLocaleString("fr-FR")}</li>
+            ))}
+          </ul>
+        </Block>
+      </Page>
+    );
+  } else if (page === "/concerts" && !admin) {
+    content = (
+      <Page title="Concerts" lede="Annoncez un concert en ligne et vendez les billets. Le lien du flux n'est visible qu'après l'achat.">
+        <form className="panel form" onSubmit={createConcert}>
+          <label>Nom<input name="name" placeholder="Soirée makossa" required /></label>
+          <label>Description<textarea name="description" placeholder="Ce que le public va entendre" /></label>
+          <label>Date<input name="startsAt" type="datetime-local" required /></label>
+          <label>Prix du billet (centimes)<input name="ticketPriceCents" type="number" min={0} placeholder="1500" required /></label>
+          <label>Lien du flux<input name="streamUrl" placeholder="https://..." /></label>
+          <button className="primary" type="submit">Publier le concert</button>
+        </form>
+        <Block title="Vos concerts">
+          {concerts.length === 0 && <p className="empty">Aucun concert publié.</p>}
+          <ul>
+            {concerts.map((concert) => (
+              <li key={concert.id}>{concert.name} · {new Date(concert.startsAt).toLocaleString("fr-FR")} · {concert.tickets ?? 0} billets</li>
+            ))}
+          </ul>
+        </Block>
       </Page>
     );
   } else if (page === "/deposit" && !admin) {
@@ -420,7 +522,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Stat({ label, value }: { label: string; value: number }) {
+function Stat({ label, value }: { label: string; value: number | string }) {
   return (
     <article className="stat">
       <span>{label}</span>

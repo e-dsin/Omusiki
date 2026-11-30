@@ -20,6 +20,23 @@ export interface Viewer { name: string; email: string; role: string; bio?: strin
 export interface Title { id: string; name: string; genre: string; status: string; access: string; artistName?: string }
 export interface Tier { id: string; name: string; amountCents: number }
 export interface ArtistAccount { id: string; name: string; email: string; titles: number }
+export interface RevenueSetting { artistSharePercent: number; viewValueCents: number; currency: string }
+export interface WalletView {
+  balanceCents: number;
+  currency: string;
+  sharePercent: number;
+  viewValueCents: number;
+  entries: { id: string; amountCents: number; sharePercent: number; createdAt: string; titleId?: string | null; concertId?: string | null }[];
+}
+export interface ConcertDraft {
+  id: string;
+  name: string;
+  startsAt: string;
+  ticketPriceCents: number;
+  currency: string;
+  tickets?: number;
+  streamUrl?: string | null;
+}
 
 export function roleLabel(role: string | undefined) {
   if (role === "ADMIN") return "Administrateur";

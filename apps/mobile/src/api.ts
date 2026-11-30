@@ -26,6 +26,16 @@ export interface Title {
   price?: StorePrice | null;
 }
 
+export interface Concert {
+  id: string;
+  name: string;
+  artistName: string;
+  startsAt: string;
+  ticketPriceCents: number;
+  currency: string;
+  streamUrl: string | null;
+}
+
 export interface Plan extends StorePrice {
   id: string;
   name: string;

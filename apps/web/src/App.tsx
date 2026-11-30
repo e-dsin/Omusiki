@@ -35,6 +35,17 @@ interface Plan {
   name: string;
   amountCents: number;
   currency: string;
+  interval: string;
+}
+interface Concert {
+  id: string;
+  name: string;
+  artistName: string;
+  description: string | null;
+  startsAt: string;
+  ticketPriceCents: number;
+  currency: string;
+  streamUrl: string | null;
 }
 interface Playback {
   hlsUrl: string | null;
@@ -51,6 +62,9 @@ export function App() {
   const [selected, setSelected] = useState<Title | null>(null);
   const [playback, setPlayback] = useState<Playback | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
+  const [concerts, setConcerts] = useState<Concert[]>([]);
+  const [shareId, setShareId] = useState<string | null>(null);
+  const [subscription, setSubscription] = useState<{ name: string; interval: string; expiresAt: string | null } | null>(null);
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
   const [accepted, setAccepted] = useState(false);
@@ -72,12 +86,18 @@ export function App() {
 
   useEffect(() => {
     if (!token) return;
-    api<Viewer>("/api/me").then((me) => {
+    api<Viewer & { subscription?: { name: string; interval: string; expiresAt: string | null } | null }>("/api/me").then((me) => {
       setViewer(me);
       setName(me.name);
+      setSubscription(me.subscription ?? null);
     }).catch(() => setToken(null));
     api<Title[]>("/api/titles").then(setTitles).catch((error) => setMessage(error.message));
     api<Plan[]>("/api/plans").then(setPlans).catch(() => undefined);
+    api<Concert[]>("/api/concerts").then(setConcerts).catch(() => undefined);
+    const sharedId = new URLSearchParams(window.location.search).get("titre");
+    if (sharedId) {
+      api<Title>(`/api/titles/${sharedId}`).then((title) => openTitle(title, "trailer")).catch(() => undefined);
+    }
   }, [token]);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
@@ -142,19 +162,43 @@ export function App() {
     setMessage("");
     try {
       setPlayback(await api<Playback>(`/api/titles/${title.id}/playback?kind=${kind}`));
+      if (kind === "full") {
+        api(`/api/titles/${title.id}/plays`, { method: "POST", body: JSON.stringify({ secondsHeard: 0 }) }).catch(() => undefined);
+      }
     } catch (error) {
       setPlayback(null);
       setMessage(error instanceof Error ? error.message : "Lecture impossible");
     }
   }
 
-  async function checkout(planId: string) {
+  async function checkout(body: { planId?: string; concertId?: string }) {
     const session = await api<{ url: string | null; message?: string }>("/api/checkout/stripe", {
       method: "POST",
-      body: JSON.stringify({ planId }),
+      body: JSON.stringify(body),
     });
     if (session.url) window.location.href = session.url;
-    else setMessage(session.message || "Stripe n'est pas configuré");
+    else {
+      setMessage(session.message || "Stripe n'est pas configuré");
+      if (body.planId) {
+        const me = await api<Viewer & { subscription?: { name: string; interval: string; expiresAt: string | null } | null }>("/api/me");
+        setSubscription(me.subscription ?? null);
+      }
+      if (body.concertId) setConcerts(await api<Concert[]>("/api/concerts"));
+    }
+  }
+
+  async function shareTitle(title: Title) {
+    const url = `${window.location.origin}/?titre=${title.id}`;
+    const text = `${title.name} — ${title.artistName} sur Ô musiki`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: title.name, text, url });
+        return;
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") return;
+      }
+    }
+    setShareId((current) => (current === title.id ? null : title.id));
   }
 
   async function saveProfile(event: FormEvent) {
@@ -272,7 +316,9 @@ export function App() {
               <div className="actions">
                 <button className="ghost" type="button" onClick={() => openTitle(title, "trailer")}>Bande-annonce</button>
                 <button className="primary" type="button" onClick={() => openTitle(title, "full")}>Écouter</button>
+                <button className="ghost" type="button" onClick={() => shareTitle(title)}>Partager</button>
               </div>
+              {shareId === title.id && <ShareLinks title={title} />}
             </article>
           ))}
         </section>
@@ -289,14 +335,42 @@ export function App() {
           </section>
         )}
         <section className="plans">
-          <h2>Abonnement</h2>
+          <h2>Accès</h2>
+          <p className="lede">
+            {subscription
+              ? `${subscription.name} actif${subscription.expiresAt ? ` jusqu'au ${new Date(subscription.expiresAt).toLocaleDateString("fr-FR")}` : ""}. Les titres du catalogue sont ouverts pendant cette période.`
+              : "Sans abonnement, seuls les titres gratuits sont ouverts. Un mois ou une année ouvre le catalogue."}
+          </p>
           <div className="plan-grid">
-            {plans.length === 0 && <p className="empty">Aucun forfait publié.</p>}
+            <article className="plan">
+              <span>Gratuit</span>
+              <strong>0 {plans[0]?.currency.toUpperCase() || "EUR"}</strong>
+              <small>Titres gratuits seulement</small>
+            </article>
             {plans.map((plan) => (
-              <button className="plan" key={plan.id} type="button" onClick={() => checkout(plan.id)}>
+              <button className="plan" key={plan.id} type="button" onClick={() => checkout({ planId: plan.id })}>
                 <span>{plan.name}</span>
                 <strong>{(plan.amountCents / 100).toFixed(2)} {plan.currency.toUpperCase()}</strong>
+                <small>{plan.interval === "year" ? "Pendant un an" : "Pendant un mois"}</small>
               </button>
+            ))}
+          </div>
+        </section>
+        <section className="plans">
+          <h2>Concerts</h2>
+          <div className="plan-grid">
+            {concerts.length === 0 && <p className="empty">Aucun concert annoncé.</p>}
+            {concerts.map((concert) => (
+              <article className="plan" key={concert.id}>
+                <span>{concert.artistName}</span>
+                <strong>{concert.name}</strong>
+                <small>{new Date(concert.startsAt).toLocaleString("fr-FR")} · {(concert.ticketPriceCents / 100).toFixed(2)} {concert.currency.toUpperCase()}</small>
+                {concert.streamUrl ? (
+                  <a href={concert.streamUrl} target="_blank" rel="noreferrer">Rejoindre le concert</a>
+                ) : (
+                  <button className="primary" type="button" onClick={() => checkout({ concertId: concert.id })}>Prendre un billet</button>
+                )}
+              </article>
             ))}
           </div>
         </section>
@@ -318,6 +392,33 @@ function accessLabel(access: string) {
   if (access === "FREE") return "Gratuit";
   if (access === "PURCHASE") return "Achat";
   return "Abonnement";
+}
+
+function ShareLinks({ title }: { title: Title }) {
+  const url = `${window.location.origin}/?titre=${title.id}`;
+  const text = encodeURIComponent(`${title.name} — ${title.artistName} sur Ô musiki`);
+  const encoded = encodeURIComponent(url);
+  const links = [
+    ["WhatsApp", `https://wa.me/?text=${text}%20${encoded}`],
+    ["Facebook", `https://www.facebook.com/sharer/sharer.php?u=${encoded}`],
+    ["X", `https://twitter.com/intent/tweet?url=${encoded}&text=${text}`],
+    ["Telegram", `https://t.me/share/url?url=${encoded}&text=${text}`],
+    ["LinkedIn", `https://www.linkedin.com/sharing/share-offsite/?url=${encoded}`],
+  ];
+  return (
+    <div className="share-menu">
+      {links.map(([label, href]) => (
+        <a key={label} href={href} target="_blank" rel="noreferrer">{label}</a>
+      ))}
+      <button
+        className="ghost"
+        type="button"
+        onClick={() => navigator.clipboard?.writeText(url)}
+      >
+        Copier le lien
+      </button>
+    </div>
+  );
 }
 
 function Spinner() {

@@ -2,7 +2,20 @@ import "dotenv/config";
 import { randomBytes } from "node:crypto";
 import cors from "cors";
 import express from "express";
-import { prisma, upsertViewer, viewerCanPlay, grantEntitlement, playCount, indexTitle, trackEvent } from "@omusiki/db";
+import {
+  activeSubscription,
+  grantEntitlement,
+  indexTitle,
+  platformSetting,
+  playCount,
+  prisma,
+  recordView,
+  sellTicket,
+  subscriptionExpiry,
+  trackEvent,
+  upsertViewer,
+  viewerCanPlay,
+} from "@omusiki/db";
 import type { AccessMode, Role } from "@omusiki/types";
 import { firebaseAdminAuth, optionalViewer, requireRole, requireViewer, signDevToken, type AuthedRequest } from "./auth.js";
 import { sendArtistInvite } from "./mail.js";
@@ -52,33 +65,50 @@ function summarize(title: {
 app.get("/health", (_req, res) => res.json({ ok: true }));
 
 app.post("/api/auth/dev-session", async (req, res) => {
-  if (process.env.ALLOW_DEV_AUTH !== "true") {
-    return res.status(404).json({ message: "Dev sign-in is disabled" });
+  try {
+    if (process.env.ALLOW_DEV_AUTH !== "true") {
+      return res.status(404).json({ message: "Dev sign-in is disabled" });
+    }
+    const email = String(req.body.email || "").trim().toLowerCase();
+    const name = String(req.body.name || email);
+    const role = (req.body.role || "SUBSCRIBER") as Role;
+    if (!email) return res.status(400).json({ message: "Email is required" });
+    const user = await upsertViewer({
+      providerUserId: `dev-${email}`,
+      email,
+      name,
+      role,
+    });
+    const token = signDevToken({
+      providerUserId: user.providerUserId,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+    });
+    res.json({ token, viewer: user });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: "Connexion impossible" });
   }
-  const email = String(req.body.email || "");
-  const name = String(req.body.name || email);
-  const role = (req.body.role || "SUBSCRIBER") as Role;
-  if (!email) return res.status(400).json({ message: "Email is required" });
-  const user = await upsertViewer({
-    providerUserId: `dev-${email}`,
-    email,
-    name,
-    role,
-  });
-  const token = signDevToken({
-    providerUserId: user.providerUserId,
-    email: user.email,
-    name: user.name,
-    role: user.role,
-  });
-  res.json({ token, viewer: user });
 });
 
 app.get("/api/me", requireViewer, async (req: AuthedRequest, res) => {
   const artist = req.viewer!.role === "ARTIST"
     ? await prisma.artist.findUnique({ where: { userId: req.viewer!.id } })
     : null;
-  res.json({ ...req.viewer, bio: artist?.bio ?? "" });
+  const subscription = await activeSubscription(req.viewer!.id);
+  res.json({
+    ...req.viewer,
+    bio: artist?.bio ?? "",
+    subscription: subscription?.plan
+      ? {
+          planId: subscription.plan.id,
+          name: subscription.plan.name,
+          interval: subscription.plan.interval,
+          expiresAt: subscription.expiresAt,
+        }
+      : null,
+  });
 });
 
 app.patch("/api/me", requireViewer, async (req: AuthedRequest, res) => {
@@ -184,11 +214,18 @@ app.get("/api/titles/:id/download", requireViewer, async (req: AuthedRequest, re
 });
 
 app.post("/api/titles/:id/plays", requireViewer, async (req: AuthedRequest, res) => {
-  const secondsHeard = Number(req.body.secondsHeard || 0);
-  const play = await prisma.play.create({
-    data: { userId: req.viewer!.id, titleId: req.params.id, secondsHeard },
-  });
-  res.status(201).json(play);
+  try {
+    const view = await recordView({
+      userId: req.viewer!.id,
+      titleId: req.params.id,
+      secondsHeard: Number(req.body.secondsHeard || 0),
+    });
+    res.status(201).json(view);
+  } catch (error) {
+    const status = (error as { status?: number }).status || 500;
+    const message = error instanceof Error ? error.message : "Lecture impossible";
+    res.status(status).json({ message });
+  }
 });
 
 app.post("/api/studio/titles", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
@@ -371,22 +408,59 @@ app.post("/api/admin/artists", requireViewer, requireRole("ADMIN"), async (req, 
 
 app.post("/api/checkout/stripe", requireViewer, async (req: AuthedRequest, res) => {
   const stripe = stripeClient();
+  const concert = req.body.concertId
+    ? await prisma.concert.findUnique({ where: { id: String(req.body.concertId) } })
+    : null;
+  if (req.body.concertId && (!concert || concert.status !== "PUBLISHED")) {
+    return res.status(404).json({ message: "Concert introuvable" });
+  }
   const plan = req.body.planId ? await prisma.plan.findUnique({ where: { id: String(req.body.planId) } }) : null;
   const title = req.body.titleId
     ? await prisma.title.findUnique({ where: { id: String(req.body.titleId) }, include: { priceTier: true } })
     : null;
-  const price = plan?.stripePriceId || title?.priceTier?.stripePriceId;
-  if (!price) return res.status(400).json({ message: "Choose a plan or a priced title" });
+  if (!concert && !plan && !title) return res.status(400).json({ message: "Choose a plan, a concert, or a priced title" });
   if (!stripe) {
+    if (process.env.ALLOW_DEV_AUTH === "true" && plan) {
+      const expiresAt = subscriptionExpiry(plan.interval);
+      await grantEntitlement({
+        userId: req.viewer!.id,
+        source: "stripe",
+        planId: plan.id,
+        externalId: `dev-${req.viewer!.id}-${plan.id}-${Date.now()}`,
+        expiresAt,
+      });
+      const label = plan.interval === "year" ? "annuel" : "mensuel";
+      return res.json({
+        url: null,
+        dev: true,
+        expiresAt,
+        message: `Abonnement ${label} actif jusqu'au ${expiresAt.toLocaleDateString("fr-FR")}. Sans abonnement, seuls les titres gratuits sont ouverts.`,
+      });
+    }
+    if (process.env.ALLOW_DEV_AUTH === "true" && concert) {
+      await sellTicket({ userId: req.viewer!.id, concertId: concert.id });
+      return res.json({ url: null, dev: true, message: `Billet confirmé pour ${concert.name}.` });
+    }
     return res.json({
       url: null,
       dev: true,
       message: "Stripe is not configured. Use the store purchase path or set STRIPE_SECRET_KEY.",
     });
   }
+  const price = plan?.stripePriceId || title?.priceTier?.stripePriceId;
+  if (!concert && !price) return res.status(400).json({ message: "Choose a plan or a priced title" });
   const session = await stripe.checkout.sessions.create({
     mode: plan ? "subscription" : "payment",
-    line_items: [{ price, quantity: 1 }],
+    line_items: concert
+      ? [{
+          quantity: 1,
+          price_data: {
+            currency: concert.currency,
+            unit_amount: concert.ticketPriceCents,
+            product_data: { name: concert.name },
+          },
+        }]
+      : [{ price: plan?.stripePriceId || title?.priceTier?.stripePriceId || "", quantity: 1 }],
     success_url: process.env.STRIPE_SUCCESS_URL || "http://localhost:5173/?checkout=success",
     cancel_url: process.env.STRIPE_CANCEL_URL || "http://localhost:5173/?checkout=cancel",
     client_reference_id: req.viewer!.id,
@@ -394,6 +468,7 @@ app.post("/api/checkout/stripe", requireViewer, async (req: AuthedRequest, res) 
       userId: req.viewer!.id,
       planId: plan?.id || "",
       titleId: title?.id || "",
+      concertId: concert?.id || "",
     },
   });
   res.json({ url: session.url });
@@ -440,10 +515,133 @@ async function settleStorePurchase(
     planId: plan?.id,
     titleId: plan ? null : title?.id,
     externalId,
-    expiresAt: plan ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) : null,
+    expiresAt: plan ? subscriptionExpiry(plan.interval) : null,
   });
   res.json(entitlement);
 }
+
+app.get("/api/admin/revenue", requireViewer, requireRole("ADMIN"), async (_req, res) => {
+  res.json(await platformSetting());
+});
+
+app.patch("/api/admin/revenue", requireViewer, requireRole("ADMIN"), async (req, res) => {
+  const artistSharePercent = Number(req.body.artistSharePercent);
+  const viewValueCents = Number(req.body.viewValueCents);
+  if (!Number.isInteger(artistSharePercent) || artistSharePercent < 0 || artistSharePercent > 100) {
+    return res.status(400).json({ message: "Le pourcentage doit être un entier entre 0 et 100" });
+  }
+  if (!Number.isInteger(viewValueCents) || viewValueCents < 0) {
+    return res.status(400).json({ message: "La valeur d'une écoute doit être un nombre de centimes positif" });
+  }
+  const setting = await prisma.platformSetting.upsert({
+    where: { id: "default" },
+    update: { artistSharePercent, viewValueCents },
+    create: { id: "default", artistSharePercent, viewValueCents },
+  });
+  res.json(setting);
+});
+
+app.get("/api/studio/wallet", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
+  const artist = await prisma.artist.findUnique({ where: { userId: req.viewer!.id } });
+  if (!artist) return res.status(403).json({ message: "Artist profile missing" });
+  const setting = await platformSetting();
+  const wallet = await prisma.wallet.findUnique({
+    where: { artistId: artist.id },
+    include: { entries: { orderBy: { createdAt: "desc" }, take: 20 } },
+  });
+  res.json({
+    balanceCents: wallet?.balanceCents ?? 0,
+    currency: wallet?.currency ?? setting.currency,
+    sharePercent: setting.artistSharePercent,
+    viewValueCents: setting.viewValueCents,
+    entries: wallet?.entries ?? [],
+  });
+});
+
+function presentConcert(concert: {
+  id: string;
+  name: string;
+  description: string | null;
+  startsAt: Date;
+  ticketPriceCents: number;
+  currency: string;
+  status: string;
+  streamUrl: string | null;
+  artist: { user: { name: string } };
+}, revealStream: boolean) {
+  return {
+    id: concert.id,
+    name: concert.name,
+    artistName: concert.artist.user.name,
+    description: concert.description,
+    startsAt: concert.startsAt,
+    ticketPriceCents: concert.ticketPriceCents,
+    currency: concert.currency,
+    status: concert.status,
+    streamUrl: revealStream ? concert.streamUrl : null,
+  };
+}
+
+app.get("/api/concerts", optionalViewer, async (req: AuthedRequest, res) => {
+  const concerts = await prisma.concert.findMany({
+    where: { status: "PUBLISHED" },
+    include: {
+      artist: { include: { user: true } },
+      tickets: { where: { userId: req.viewer?.id ?? "anonymous" } },
+    },
+    orderBy: { startsAt: "asc" },
+  });
+  res.json(concerts.map((concert) => presentConcert(concert, Boolean(req.viewer && concert.tickets.length))));
+});
+
+app.post("/api/concerts/:id/tickets", requireViewer, async (req: AuthedRequest, res) => {
+  if (process.env.ALLOW_DEV_AUTH !== "true") {
+    return res.status(402).json({ message: "Le billet se prend par le paiement." });
+  }
+  try {
+    const result = await sellTicket({ userId: req.viewer!.id, concertId: req.params.id });
+    res.status(result.alreadyOwned ? 200 : 201).json(result.ticket);
+  } catch (error) {
+    const status = (error as { status?: number }).status || 500;
+    res.status(status).json({ message: error instanceof Error ? error.message : "Achat impossible" });
+  }
+});
+
+app.get("/api/studio/concerts", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
+  const artist = await prisma.artist.findUnique({ where: { userId: req.viewer!.id } });
+  if (!artist) return res.status(403).json({ message: "Artist profile missing" });
+  const concerts = await prisma.concert.findMany({
+    where: { artistId: artist.id },
+    include: { artist: { include: { user: true } }, _count: { select: { tickets: true } } },
+    orderBy: { startsAt: "desc" },
+  });
+  res.json(concerts.map((concert) => ({ ...presentConcert(concert, true), tickets: concert._count.tickets })));
+});
+
+app.post("/api/studio/concerts", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
+  const artist = await prisma.artist.findUnique({ where: { userId: req.viewer!.id } });
+  if (!artist) return res.status(403).json({ message: "Artist profile missing" });
+  const startsAt = new Date(String(req.body.startsAt || ""));
+  if (Number.isNaN(startsAt.getTime())) return res.status(400).json({ message: "La date du concert est requise" });
+  const ticketPriceCents = Number(req.body.ticketPriceCents);
+  if (!Number.isInteger(ticketPriceCents) || ticketPriceCents < 0) {
+    return res.status(400).json({ message: "Le prix du billet est requis" });
+  }
+  const concert = await prisma.concert.create({
+    data: {
+      artistId: artist.id,
+      name: String(req.body.name || "Concert"),
+      description: req.body.description ? String(req.body.description) : null,
+      startsAt,
+      ticketPriceCents,
+      currency: String(req.body.currency || "eur"),
+      streamUrl: req.body.streamUrl ? String(req.body.streamUrl) : null,
+      status: "PUBLISHED",
+    },
+    include: { artist: { include: { user: true } } },
+  });
+  res.status(201).json(presentConcert(concert, true));
+});
 
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error(error);

@@ -9,15 +9,17 @@ import {
   BackHandler,
   FlatList,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
+  Share,
   Text,
   TextInput,
   View,
 } from "react-native";
-import { accessLabel, api, explain, money, type Plan, type Playback, type Title, type Viewer } from "./src/api";
+import { accessLabel, api, explain, money, type Concert, type Plan, type Playback, type Title, type Viewer } from "./src/api";
 import { listDownloads, saveDownload, type SavedDownload } from "./src/downloads";
 import { firebaseAuth, firebaseReady, signInWithEmail, signOutFirebase, signUpWithEmail } from "./firebase";
 import { Player } from "./src/Player";
@@ -404,11 +406,13 @@ function Field({
 
 function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => void }) {
   const [titles, setTitles] = useState<Title[]>([]);
+  const [concerts, setConcerts] = useState<Concert[]>([]);
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
 
   useEffect(() => {
     api<Title[]>("/api/titles", token).then(setTitles).catch((error) => setMessage(explain(error)));
+    api<Concert[]>("/api/concerts", token).then(setConcerts).catch(() => undefined);
     registerPush(token);
   }, [token]);
 
@@ -443,6 +447,19 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
         </View>
       }
       ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
+      ListFooterComponent={
+        <View style={{ gap: 12, marginTop: 18 }}>
+          <Text style={styles.eyebrow}>Concerts</Text>
+          {concerts.length === 0 && <Text style={styles.muted}>Aucun concert annoncé.</Text>}
+          {concerts.map((concert) => (
+            <Pressable key={concert.id} style={styles.card} onPress={() => buyConcert(token, concert).then((note) => setMessage(note)).catch((error) => setMessage(explain(error)))}>
+              <Text style={styles.cardTitle}>{concert.name}</Text>
+              <Text style={styles.muted}>{concert.artistName} · {new Date(concert.startsAt).toLocaleString("fr-FR")}</Text>
+              <Text style={styles.ghostText}>{concert.streamUrl ? "Rejoindre" : `Billet · ${money(concert.ticketPriceCents, concert.currency)}`}</Text>
+            </Pressable>
+          ))}
+        </View>
+      }
       ListEmptyComponent={<Text style={styles.muted}>Aucun titre pour cette recherche.</Text>}
       renderItem={({ item }) => (
         <Pressable style={styles.card} onPress={() => onOpen(item.id)}>
@@ -530,6 +547,9 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
           <Pressable style={styles.primary} onPress={() => play("full")}>
             <Text style={styles.primaryText}>Écouter</Text>
           </Pressable>
+          <Pressable style={styles.ghost} onPress={() => shareTitle(title)}>
+            <Text style={styles.ghostText}>Partager</Text>
+          </Pressable>
           {title.access === "PURCHASE" && (
             <Pressable style={styles.ghost} onPress={buy}>
               <Text style={styles.ghostText}>
@@ -545,6 +565,27 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
       </ScrollView>
     </View>
   );
+}
+
+async function buyConcert(token: string, concert: Concert) {
+  if (concert.streamUrl) {
+    await Linking.openURL(concert.streamUrl);
+    return "Le concert est ouvert.";
+  }
+  const session = await api<{ url: string | null; message?: string }>("/api/checkout/stripe", token, {
+    method: "POST",
+    body: JSON.stringify({ concertId: concert.id }),
+  });
+  if (session.url) {
+    await Linking.openURL(session.url);
+    return "Paiement du billet ouvert.";
+  }
+  return session.message || "Billet enregistré.";
+}
+
+async function shareTitle(title: Title) {
+  const url = Platform.OS === "web" ? `${window.location.origin}/?titre=${title.id}` : `https://omusiki.fr/?titre=${title.id}`;
+  await Share.share({ message: `${title.name} — ${title.artistName} sur Ô musiki\n${url}` });
 }
 
 function Plans({ token }: { token: string }) {
@@ -564,7 +605,7 @@ function Plans({ token }: { token: string }) {
         method: "POST",
         body: JSON.stringify({ productId: sku, transactionId, purchaseToken: transactionId }),
       });
-      setMessage("Abonnement enregistré pour 30 jours.");
+      setMessage(plan.interval === "year" ? "Abonnement annuel enregistré." : "Abonnement mensuel enregistré.");
     } catch (error) {
       setMessage(explain(error));
     }
@@ -574,13 +615,13 @@ function Plans({ token }: { token: string }) {
     <ScrollView contentContainerStyle={styles.body}>
       <Text style={styles.eyebrow}>Abonnement</Text>
       <Text style={styles.title}>Écouter sans limite</Text>
-      <Text style={styles.lede}>L'abonnement se règle dans l'App Store ou le Play Store.</Text>
+      <Text style={styles.lede}>Sans abonnement, seuls les titres gratuits sont ouverts. Le mois ou l'année ouvre le catalogue.</Text>
       {message ? <Text style={styles.notice}>{message}</Text> : null}
       {plans.length === 0 && <Text style={styles.muted}>Aucun forfait publié.</Text>}
       {plans.map((plan) => (
         <Pressable key={plan.id} style={styles.card} onPress={() => subscribe(plan)}>
           <Text style={styles.cardTitle}>{plan.name}</Text>
-          <Text style={styles.lede}>{money(plan.amountCents, plan.currency)} / {plan.interval === "month" ? "mois" : plan.interval}</Text>
+          <Text style={styles.lede}>{money(plan.amountCents, plan.currency)} / {plan.interval === "year" ? "an" : "mois"}</Text>
           <Text style={styles.ghostText}>S'abonner</Text>
         </Pressable>
       ))}

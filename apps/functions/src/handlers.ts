@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { grantEntitlement, indexTitle, prisma, pushNewContent } from "@omusiki/db";
+import { grantEntitlement, indexTitle, prisma, pushNewContent, sellTicket, subscriptionExpiry } from "@omusiki/db";
 
 export async function onMuxAssetReady(event: {
   type?: string;
@@ -36,13 +36,20 @@ export async function onStripeEvent(rawBody: Buffer | string, signature: string 
   const session = event.data.object as Stripe.Checkout.Session;
   const userId = session.metadata?.userId || session.client_reference_id;
   if (!userId) return { ignored: true };
+  const concertId = session.metadata?.concertId || "";
+  if (concertId) {
+    await sellTicket({ userId, concertId, externalId: session.id });
+    return { userId, sessionId: session.id, concertId };
+  }
+  const planId = session.metadata?.planId || null;
+  const plan = planId ? await prisma.plan.findUnique({ where: { id: planId } }) : null;
   await grantEntitlement({
     userId,
     source: "stripe",
-    planId: session.metadata?.planId || null,
+    planId,
     titleId: session.metadata?.titleId || null,
     externalId: session.id,
-    expiresAt: session.mode === "subscription" ? new Date(Date.now() + 32 * 24 * 60 * 60 * 1000) : null,
+    expiresAt: plan ? subscriptionExpiry(plan.interval) : null,
   });
   return { userId, sessionId: session.id };
 }

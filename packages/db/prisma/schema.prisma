@@ -33,6 +33,13 @@ enum EntitlementSource {
   aftawallet
 }
 
+enum ConcertStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+  ENDED
+}
+
 model User {
   id             String         @id @default(cuid())
   providerUserId String         @unique
@@ -46,6 +53,7 @@ model User {
   entitlements   Entitlement[]
   plays          Play[]
   deviceTokens   DeviceToken[]
+  tickets        Ticket[]
 }
 
 model Artist {
@@ -55,6 +63,65 @@ model Artist {
   bio                String?
   verificationStatus String   @default("pending")
   titles             Title[]
+  wallet             Wallet?
+  concerts           Concert[]
+}
+
+model PlatformSetting {
+  id                 String @id @default("default")
+  artistSharePercent Int    @default(70)
+  viewValueCents     Int    @default(10)
+  currency           String @default("eur")
+}
+
+model Wallet {
+  id           String        @id @default(cuid())
+  artistId     String        @unique
+  artist       Artist        @relation(fields: [artistId], references: [id])
+  balanceCents Int           @default(0)
+  currency     String        @default("eur")
+  entries      WalletEntry[]
+}
+
+model WalletEntry {
+  id           String   @id @default(cuid())
+  walletId     String
+  wallet       Wallet   @relation(fields: [walletId], references: [id])
+  playId       String?  @unique
+  titleId      String?
+  concertId    String?
+  amountCents  Int
+  sharePercent Int
+  createdAt    DateTime @default(now())
+}
+
+model Concert {
+  id               String         @id @default(cuid())
+  artistId         String
+  artist           Artist         @relation(fields: [artistId], references: [id])
+  name             String
+  description      String?
+  startsAt         DateTime
+  ticketPriceCents Int
+  currency         String         @default("eur")
+  status           ConcertStatus  @default(DRAFT)
+  streamUrl        String?
+  createdAt        DateTime       @default(now())
+  tickets          Ticket[]
+
+  @@index([status, startsAt])
+}
+
+model Ticket {
+  id        String   @id @default(cuid())
+  concertId String
+  concert   Concert  @relation(fields: [concertId], references: [id])
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  status    String   @default("paid")
+  createdAt DateTime @default(now())
+
+  @@unique([concertId, userId])
 }
 
 model PriceTier {

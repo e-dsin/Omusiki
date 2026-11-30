@@ -1,11 +1,12 @@
 import { prisma } from "../src/index.ts";
 
+const artistEmail = "artiste@omusiki.test";
 const artistUser = await prisma.user.upsert({
-  where: { email: "artiste@omusiki.test" },
-  update: {},
+  where: { email: artistEmail },
+  update: { providerUserId: `dev-${artistEmail}` },
   create: {
-    providerUserId: "dev-artist",
-    email: "artiste@omusiki.test",
+    providerUserId: `dev-${artistEmail}`,
+    email: artistEmail,
     name: "Artiste pilote",
     role: "ARTIST",
   },
@@ -17,12 +18,13 @@ const artist = await prisma.artist.upsert({
   create: { userId: artistUser.id, verificationStatus: "verified" },
 });
 
+const adminEmail = "admin@omusiki.test";
 await prisma.user.upsert({
-  where: { email: "admin@omusiki.test" },
-  update: {},
+  where: { email: adminEmail },
+  update: { providerUserId: `dev-${adminEmail}` },
   create: {
-    providerUserId: "dev-admin",
-    email: "admin@omusiki.test",
+    providerUserId: `dev-${adminEmail}`,
+    email: adminEmail,
     name: "Administrateur",
     role: "ADMIN",
   },
@@ -44,10 +46,10 @@ const tier = await prisma.priceTier.upsert({
 
 await prisma.plan.upsert({
   where: { id: "plan-premium" },
-  update: {},
+  update: { name: "Mensuel", interval: "month" },
   create: {
     id: "plan-premium",
-    name: "Premium",
+    name: "Mensuel",
     amountCents: 999,
     currency: "eur",
     interval: "month",
@@ -55,6 +57,27 @@ await prisma.plan.upsert({
     appleProductId: "fr.omusiki.premium.month",
     googleProductId: "premium_month",
   },
+});
+
+await prisma.plan.upsert({
+  where: { id: "plan-year" },
+  update: {},
+  create: {
+    id: "plan-year",
+    name: "Annuel",
+    amountCents: 7990,
+    currency: "eur",
+    interval: "year",
+    stripePriceId: "price_premium_year",
+    appleProductId: "fr.omusiki.premium.year",
+    googleProductId: "premium_year",
+  },
+});
+
+await prisma.platformSetting.upsert({
+  where: { id: "default" },
+  update: {},
+  create: { id: "default", artistSharePercent: 70, viewValueCents: 10, currency: "eur" },
 });
 
 await prisma.title.upsert({
