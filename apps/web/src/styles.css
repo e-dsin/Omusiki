@@ -128,6 +128,12 @@ button.is-busy, button.is-busy:disabled {
   justify-content: center;
   gap: 10px;
 }
+button.plan.is-busy, button.plan.is-busy:disabled {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+button.plan.is-busy .spinner { display: inline-block; vertical-align: -2px; margin-right: 8px; }
 .spinner {
   width: 16px;
   height: 16px;

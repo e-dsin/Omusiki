@@ -6,6 +6,7 @@ import * as WebBrowser from "expo-web-browser";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { GoogleAuthProvider, OAuthProvider, onAuthStateChanged, signInWithCredential } from "firebase/auth";
 import {
+  ActivityIndicator,
   BackHandler,
   FlatList,
   KeyboardAvoidingView,
@@ -250,8 +251,11 @@ function DevGate({ onToken }: { onToken: (token: string) => void }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
 
   async function submit() {
+    if (busy) return;
+    setBusy(true);
     setMessage("");
     try {
       const session = await api<{ token: string }>("/api/auth/dev-session", null, {
@@ -261,16 +265,16 @@ function DevGate({ onToken }: { onToken: (token: string) => void }) {
       onToken(session.token);
     } catch (error) {
       setMessage(explain(error));
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
     <AuthShell message={message}>
-      <Field label="Nom" value={name} onChangeText={setName} placeholder="Votre nom" />
-      <Field label="Email" value={email} onChangeText={setEmail} placeholder="vous@exemple.com" keyboard="email-address" />
-      <Pressable accessibilityRole="button" accessibilityLabel="Entrer" style={styles.primary} onPress={submit}>
-        <Text style={styles.primaryText}>Entrer</Text>
-      </Pressable>
+      <Field label="Nom" value={name} onChangeText={setName} placeholder="Votre nom" editable={!busy} />
+      <Field label="Email" value={email} onChangeText={setEmail} placeholder="vous@exemple.com" keyboard="email-address" editable={!busy} />
+      <BusyButton label="Entrer" pendingLabel="Connexion…" busy={busy} onPress={submit} />
     </AuthShell>
   );
 }
@@ -281,6 +285,7 @@ function FirebaseGate({ onToken }: { onToken: (token: string) => void }) {
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
   const webClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || "000000000000-placeholder.apps.googleusercontent.com";
   const googleConfigured = Boolean(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID);
   const [googleRequest, googleResponse, promptGoogle] = Google.useAuthRequest({
@@ -295,21 +300,50 @@ function FirebaseGate({ onToken }: { onToken: (token: string) => void }) {
         ? googleResponse.authentication?.idToken || googleResponse.params.id_token
         : undefined;
     if (!idToken) return;
+    let active = true;
+    setBusy("google");
     signInWithCredential(firebaseAuth(), GoogleAuthProvider.credential(idToken))
-      .then(async (result) => onToken(await result.user.getIdToken()))
-      .catch((error: Error) => setMessage(error.message));
+      .then(async (result) => {
+        if (active) onToken(await result.user.getIdToken());
+      })
+      .catch((error: Error) => {
+        if (active) setMessage(error.message);
+      })
+      .finally(() => {
+        if (active) setBusy(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [googleResponse, onToken]);
 
   async function submit() {
+    if (busy) return;
+    setBusy("email");
     setMessage("");
     try {
       onToken(creating ? await signUpWithEmail(email, password, name) : await signInWithEmail(email, password));
     } catch (error) {
       setMessage(explain(error));
+    } finally {
+      setBusy(null);
     }
   }
 
   async function apple() {
+    if (busy) return;
+    setBusy("apple");
+    setMessage("");
+    try {
+      await signInWithApple();
+    } catch (error) {
+      setMessage(explain(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function signInWithApple() {
     const result = await AppleAuthentication.signInAsync({
       requestedScopes: [
         AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
@@ -327,24 +361,48 @@ function FirebaseGate({ onToken }: { onToken: (token: string) => void }) {
 
   return (
     <AuthShell message={message}>
-      {creating && <Field label="Nom" value={name} onChangeText={setName} placeholder="Votre nom" />}
-      <Field label="Email" value={email} onChangeText={setEmail} placeholder="vous@exemple.com" keyboard="email-address" />
-      <Field label="Mot de passe" value={password} onChangeText={setPassword} placeholder="6 caractères minimum" secure />
-      <Pressable accessibilityRole="button" accessibilityLabel={creating ? "Créer un compte" : "Entrer"} style={styles.primary} onPress={submit}>
-        <Text style={styles.primaryText}>{creating ? "Créer un compte" : "Entrer"}</Text>
-      </Pressable>
-      <Pressable accessibilityRole="button" style={styles.ghost} onPress={() => setCreating((value) => !value)}>
-        <Text style={styles.ghostText}>{creating ? "J'ai déjà un compte" : "Créer un compte"}</Text>
-      </Pressable>
+      {creating && <Field label="Nom" value={name} onChangeText={setName} placeholder="Votre nom" editable={!busy} />}
+      <Field label="Email" value={email} onChangeText={setEmail} placeholder="vous@exemple.com" keyboard="email-address" editable={!busy} />
+      <Field label="Mot de passe" value={password} onChangeText={setPassword} placeholder="6 caractères minimum" secure editable={!busy} />
+      <BusyButton
+        label={creating ? "Créer un compte" : "Entrer"}
+        pendingLabel={creating ? "Création du compte…" : "Connexion…"}
+        busy={busy === "email"}
+        disabled={busy !== null}
+        onPress={submit}
+      />
+      <BusyButton
+        label={creating ? "J'ai déjà un compte" : "Créer un compte"}
+        pendingLabel={creating ? "J'ai déjà un compte" : "Créer un compte"}
+        busy={false}
+        disabled={busy !== null}
+        variant="ghost"
+        onPress={() => setCreating((value) => !value)}
+      />
       {googleConfigured && (
-        <Pressable style={styles.ghost} disabled={!googleRequest} onPress={() => promptGoogle()}>
-          <Text style={styles.ghostText}>Continuer avec Google</Text>
-        </Pressable>
+        <BusyButton
+          label="Continuer avec Google"
+          pendingLabel="Connexion avec Google…"
+          busy={busy === "google"}
+          disabled={!googleRequest || busy !== null}
+          variant="ghost"
+          onPress={() => {
+            if (busy || !googleRequest) return;
+            setBusy("google");
+            setMessage("");
+            promptGoogle()
+              .then((result) => {
+                if (!result || result.type !== "success") setBusy(null);
+              })
+              .catch((error: Error) => {
+                setMessage(explain(error));
+                setBusy(null);
+              });
+          }}
+        />
       )}
       {Platform.OS === "ios" && (
-        <Pressable style={styles.ghost} onPress={() => apple().catch((error: Error) => setMessage(error.message))}>
-          <Text style={styles.ghostText}>Continuer avec Apple</Text>
-        </Pressable>
+        <BusyButton label="Continuer avec Apple" pendingLabel="Connexion avec Apple…" busy={busy === "apple"} disabled={busy !== null} variant="ghost" onPress={apple} />
       )}
     </AuthShell>
   );
@@ -379,6 +437,7 @@ function Field({
   placeholder,
   secure,
   keyboard,
+  editable = true,
 }: {
   label: string;
   value: string;
@@ -386,6 +445,7 @@ function Field({
   placeholder?: string;
   secure?: boolean;
   keyboard?: "email-address" | "default";
+  editable?: boolean;
 }) {
   return (
     <View style={styles.field}>
@@ -399,8 +459,42 @@ function Field({
         secureTextEntry={secure}
         autoCapitalize="none"
         keyboardType={keyboard || "default"}
+        editable={editable}
       />
     </View>
+  );
+}
+
+function BusyButton({
+  label,
+  pendingLabel,
+  busy,
+  onPress,
+  disabled,
+  variant = "primary",
+}: {
+  label: string;
+  pendingLabel: string;
+  busy: boolean;
+  onPress: () => void;
+  disabled?: boolean;
+  variant?: "primary" | "ghost";
+}) {
+  const locked = disabled || busy;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ busy, disabled: locked }}
+      style={variant === "primary" ? styles.primary : styles.ghost}
+      disabled={locked}
+      onPress={onPress}
+    >
+      <View style={styles.busyRow}>
+        {busy ? <ActivityIndicator color={variant === "primary" ? colors.inkOnGold : colors.goldSoft} size="small" /> : null}
+        <Text style={variant === "primary" ? styles.primaryText : styles.ghostText}>{busy ? pendingLabel : label}</Text>
+      </View>
+    </Pressable>
   );
 }
 
@@ -409,6 +503,7 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
   const [concerts, setConcerts] = useState<Concert[]>([]);
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
     api<Title[]>("/api/titles", token).then(setTitles).catch((error) => setMessage(explain(error)));
@@ -417,12 +512,29 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
   }, [token]);
 
   async function search() {
+    if (busy) return;
+    setBusy("search");
     setMessage("");
     try {
       const path = query.trim() ? `/api/search?q=${encodeURIComponent(query.trim())}` : "/api/titles";
       setTitles(await api<Title[]>(path, token));
     } catch (error) {
       setMessage(explain(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function takeTicket(concert: Concert) {
+    if (busy) return;
+    setBusy(concert.id);
+    setMessage("");
+    try {
+      setMessage(await buyConcert(token, concert));
+    } catch (error) {
+      setMessage(explain(error));
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -440,10 +552,8 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
           </View>
           <Text style={styles.lede}>Les bandes-annonces sont ouvertes. Le titre complet suit votre accès.</Text>
           {message ? <Text style={styles.notice}>{message}</Text> : null}
-          <Field label="Recherche" value={query} onChangeText={setQuery} placeholder="Titre, artiste, genre" />
-          <Pressable style={styles.primary} onPress={search}>
-            <Text style={styles.primaryText}>Rechercher</Text>
-          </Pressable>
+          <Field label="Recherche" value={query} onChangeText={setQuery} placeholder="Titre, artiste, genre" editable={!busy} />
+          <BusyButton label="Rechercher" pendingLabel="Recherche…" busy={busy === "search"} disabled={busy !== null} onPress={search} />
         </View>
       }
       ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
@@ -452,10 +562,15 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
           <Text style={styles.eyebrow}>Concerts</Text>
           {concerts.length === 0 && <Text style={styles.muted}>Aucun concert annoncé.</Text>}
           {concerts.map((concert) => (
-            <Pressable key={concert.id} style={styles.card} onPress={() => buyConcert(token, concert).then((note) => setMessage(note)).catch((error) => setMessage(explain(error)))}>
+            <Pressable key={concert.id} style={styles.card} disabled={busy !== null} onPress={() => takeTicket(concert)}>
               <Text style={styles.cardTitle}>{concert.name}</Text>
               <Text style={styles.muted}>{concert.artistName} · {new Date(concert.startsAt).toLocaleString("fr-FR")}</Text>
-              <Text style={styles.ghostText}>{concert.streamUrl ? "Rejoindre" : `Billet · ${money(concert.ticketPriceCents, concert.currency)}`}</Text>
+              <View style={styles.busyRow}>
+                {busy === concert.id ? <ActivityIndicator color={colors.goldSoft} size="small" /> : null}
+                <Text style={styles.ghostText}>
+                  {busy === concert.id ? (concert.streamUrl ? "Ouverture…" : "Billet…") : concert.streamUrl ? "Rejoindre" : `Billet · ${money(concert.ticketPriceCents, concert.currency)}`}
+                </Text>
+              </View>
             </Pressable>
           ))}
         </View>
@@ -476,12 +591,15 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
   const [title, setTitle] = useState<Title | null>(null);
   const [playback, setPlayback] = useState<Playback | null>(null);
   const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
     api<Title>(`/api/titles/${id}`, token).then(setTitle).catch((error) => setMessage(explain(error)));
   }, [id, token]);
 
   async function play(kind: "trailer" | "full") {
+    if (busy) return;
+    setBusy(kind);
     setMessage("");
     setPlayback(null);
     try {
@@ -493,11 +611,14 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
       }
     } catch (error) {
       setMessage(explain(error));
+    } finally {
+      setBusy(null);
     }
   }
 
   async function buy() {
-    if (!title) return;
+    if (!title || busy) return;
+    setBusy("buy");
     const sku = Platform.OS === "ios"
       ? title.price?.appleProductId || "fr.omusiki.title.standard"
       : title.price?.googleProductId || "title_standard";
@@ -511,17 +632,22 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
       setMessage("Accès enregistré.");
     } catch (error) {
       setMessage(explain(error));
+    } finally {
+      setBusy(null);
     }
   }
 
   async function download() {
-    if (!title) return;
+    if (!title || busy) return;
+    setBusy("download");
     try {
       const grant = await api<{ url: string; expiresAt: string }>(`/api/titles/${id}/download`, token);
       await saveDownload(grant.url, title, grant.expiresAt);
       setMessage("Titre enregistré sur l'appareil jusqu'à l'expiration de l'accès.");
     } catch (error) {
       setMessage(explain(error));
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -541,25 +667,20 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
           <Text style={styles.lede}>{title.artistName} · {title.genre}{title.country ? ` · ${title.country}` : ""}</Text>
           {title.description ? <Text style={styles.muted}>{title.description}</Text> : null}
           {playback?.hlsUrl ? <Player uri={playback.hlsUrl} /> : null}
-          <Pressable style={styles.ghost} onPress={() => play("trailer")}>
-            <Text style={styles.ghostText}>Bande-annonce</Text>
-          </Pressable>
-          <Pressable style={styles.primary} onPress={() => play("full")}>
-            <Text style={styles.primaryText}>Écouter</Text>
-          </Pressable>
-          <Pressable style={styles.ghost} onPress={() => shareTitle(title)}>
-            <Text style={styles.ghostText}>Partager</Text>
-          </Pressable>
+          <BusyButton label="Bande-annonce" pendingLabel="Bande-annonce…" busy={busy === "trailer"} disabled={busy !== null} variant="ghost" onPress={() => play("trailer")} />
+          <BusyButton label="Écouter" pendingLabel="Lecture…" busy={busy === "full"} disabled={busy !== null} onPress={() => play("full")} />
+          <BusyButton label="Partager" pendingLabel="Partage…" busy={false} disabled={busy !== null} variant="ghost" onPress={() => shareTitle(title)} />
           {title.access === "PURCHASE" && (
-            <Pressable style={styles.ghost} onPress={buy}>
-              <Text style={styles.ghostText}>
-                Acheter{title.price ? ` · ${money(title.price.amountCents, title.price.currency)}` : ""}
-              </Text>
-            </Pressable>
+            <BusyButton
+              label={`Acheter${title.price ? ` · ${money(title.price.amountCents, title.price.currency)}` : ""}`}
+              pendingLabel="Achat…"
+              busy={busy === "buy"}
+              disabled={busy !== null}
+              variant="ghost"
+              onPress={buy}
+            />
           )}
-          <Pressable style={styles.ghost} onPress={download}>
-            <Text style={styles.ghostText}>Télécharger hors ligne</Text>
-          </Pressable>
+          <BusyButton label="Télécharger hors ligne" pendingLabel="Téléchargement…" busy={busy === "download"} disabled={busy !== null} variant="ghost" onPress={download} />
         </View>
       )}
       </ScrollView>
@@ -591,12 +712,16 @@ async function shareTitle(title: Title) {
 function Plans({ token }: { token: string }) {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [message, setMessage] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     api<Plan[]>("/api/plans", token).then(setPlans).catch((error) => setMessage(explain(error)));
   }, [token]);
 
   async function subscribe(plan: Plan) {
+    if (busyId) return;
+    setBusyId(plan.id);
+    setMessage("");
     const sku = Platform.OS === "ios" ? plan.appleProductId : plan.googleProductId;
     try {
       const transactionId = await buyStoreProduct(sku, "subscription");
@@ -608,6 +733,8 @@ function Plans({ token }: { token: string }) {
       setMessage(plan.interval === "year" ? "Abonnement annuel enregistré." : "Abonnement mensuel enregistré.");
     } catch (error) {
       setMessage(explain(error));
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -619,10 +746,13 @@ function Plans({ token }: { token: string }) {
       {message ? <Text style={styles.notice}>{message}</Text> : null}
       {plans.length === 0 && <Text style={styles.muted}>Aucun forfait publié.</Text>}
       {plans.map((plan) => (
-        <Pressable key={plan.id} style={styles.card} onPress={() => subscribe(plan)}>
+        <Pressable key={plan.id} style={styles.card} disabled={busyId !== null} onPress={() => subscribe(plan)}>
           <Text style={styles.cardTitle}>{plan.name}</Text>
           <Text style={styles.lede}>{money(plan.amountCents, plan.currency)} / {plan.interval === "year" ? "an" : "mois"}</Text>
-          <Text style={styles.ghostText}>S'abonner</Text>
+          <View style={styles.busyRow}>
+            {busyId === plan.id ? <ActivityIndicator color={colors.goldSoft} size="small" /> : null}
+            <Text style={styles.ghostText}>{busyId === plan.id ? "Abonnement…" : "S'abonner"}</Text>
+          </View>
         </Pressable>
       ))}
     </ScrollView>
@@ -635,6 +765,7 @@ function Account({ token, onSignOut }: { token: string; onSignOut: () => void })
   const [downloads, setDownloads] = useState<SavedDownload[]>([]);
   const [playing, setPlaying] = useState<string | null>(null);
   const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     api<Viewer>("/api/me", token).then((me) => {
@@ -645,12 +776,17 @@ function Account({ token, onSignOut }: { token: string; onSignOut: () => void })
   }, [token]);
 
   async function save() {
+    if (busy) return;
+    setBusy(true);
+    setMessage("");
     try {
       const updated = await api<Viewer>("/api/me", token, { method: "PATCH", body: JSON.stringify({ name }) });
       setViewer(updated);
       setMessage("Compte mis à jour.");
     } catch (error) {
       setMessage(explain(error));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -661,10 +797,8 @@ function Account({ token, onSignOut }: { token: string; onSignOut: () => void })
         <Text style={styles.title}>{viewer?.name || "Profil"}</Text>
         <Text style={styles.muted}>{viewer?.email}</Text>
         {message ? <Text style={styles.notice}>{message}</Text> : null}
-        <Field label="Nom" value={name} onChangeText={setName} />
-        <Pressable style={styles.primary} onPress={save}>
-          <Text style={styles.primaryText}>Enregistrer</Text>
-        </Pressable>
+        <Field label="Nom" value={name} onChangeText={setName} editable={!busy} />
+        <BusyButton label="Enregistrer" pendingLabel="Enregistrement…" busy={busy} onPress={save} />
         <Text style={styles.cardTitle}>Hors ligne</Text>
         {downloads.length === 0 && <Text style={styles.muted}>Aucun titre enregistré sur cet appareil.</Text>}
         {downloads.map((item) => (

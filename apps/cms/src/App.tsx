@@ -22,6 +22,7 @@ export function App() {
   const [wallet, setWallet] = useState<WalletView | null>(null);
   const [concerts, setConcerts] = useState<ConcertDraft[]>([]);
   const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
   const [page, setPage] = useState(currentPage);
 
   async function refresh() {
@@ -72,6 +73,8 @@ export function App() {
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    setBusy("signin");
     setMessage("");
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email") || "");
@@ -91,11 +94,16 @@ export function App() {
       location.hash = "#/";
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Connexion impossible");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function createArtist(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    setBusy("artist");
+    setMessage("");
     const form = new FormData(event.currentTarget);
     try {
       const created = await api<{ email: string; emailed: boolean; temporaryPassword?: string }>(
@@ -111,11 +119,16 @@ export function App() {
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Création impossible");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function saveRevenue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    setBusy("revenue");
+    setMessage("");
     const form = new FormData(event.currentTarget);
     try {
       const saved = await api<RevenueSetting>("/api/admin/revenue", {
@@ -129,11 +142,16 @@ export function App() {
       setMessage("Part artiste enregistrée");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Enregistrement impossible");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function createConcert(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    setBusy("concert");
+    setMessage("");
     const form = new FormData(event.currentTarget);
     try {
       await api("/api/studio/concerts", {
@@ -151,22 +169,32 @@ export function App() {
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Publication impossible");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function saveAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    setBusy("account");
+    setMessage("");
     try {
       await api("/api/me", { method: "PATCH", body: JSON.stringify({ name: accountName, bio }) });
       setMessage("Compte mis à jour");
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Enregistrement impossible");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function createTitle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    setBusy("title");
+    setMessage("");
     const form = new FormData(event.currentTarget);
     try {
       const title = await api<Title>("/api/studio/titles", {
@@ -187,6 +215,8 @@ export function App() {
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Dépôt impossible");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -200,17 +230,25 @@ export function App() {
   }
 
   async function decide(id: string, status: "APPROVED" | "REFUSED") {
+    if (busy) return;
+    setBusy(`decide:${id}:${status}`);
+    setMessage("");
     try {
       await api(`/api/admin/titles/${id}/decision`, { method: "POST", body: JSON.stringify({ status }) });
       setMessage(status === "APPROVED" ? "Titre validé" : "Titre refusé");
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Décision impossible");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function createTier(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    setBusy("tier");
+    setMessage("");
     const form = new FormData(event.currentTarget);
     try {
       await api("/api/admin/price-tiers", {
@@ -228,6 +266,8 @@ export function App() {
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Création impossible");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -242,50 +282,57 @@ export function App() {
           </div>
           <p className="lede">Connectez-vous avec le mot de passe choisi après l'invitation reçue par email.</p>
           {message && <p className="notice">{message}</p>}
-          <form id="cms-sign-in" className="form" onSubmit={signIn}>
+          <form id="cms-sign-in" className="form" onSubmit={signIn} aria-busy={busy === "signin" || busy === "reset"}>
             <label>
               Email
-              <input name="email" type="email" placeholder="vous@exemple.com" required />
+              <input name="email" type="email" placeholder="vous@exemple.com" required disabled={busy !== null} />
             </label>
             {firebaseReady && (
               <label>
                 Mot de passe
-                <input name="password" type="password" placeholder="6 caractères minimum" required minLength={6} />
+                <input name="password" type="password" placeholder="6 caractères minimum" required minLength={6} disabled={busy !== null} />
               </label>
             )}
             {!firebaseReady && (
               <>
                 <label>
                   Nom
-                  <input name="name" placeholder="Votre nom" />
+                  <input name="name" placeholder="Votre nom" disabled={busy !== null} />
                 </label>
                 <label>
                   Rôle
-                  <select name="role" defaultValue="ADMIN">
+                  <select name="role" defaultValue="ADMIN" disabled={busy !== null}>
                     <option value="ADMIN">Administrateur</option>
                     <option value="ARTIST">Artiste</option>
                   </select>
                 </label>
               </>
             )}
-            <button className="primary" type="submit">Entrer</button>
+            <BusyButton active={busy === "signin"} locked={busy !== null} label="Entrer" pendingLabel="Connexion…" />
             {firebaseReady && (
-              <button
-                className="ghost"
+              <BusyButton
+                active={busy === "reset"}
+                locked={busy !== null}
+                label="Mot de passe oublié"
+                pendingLabel="Envoi du lien…"
                 type="button"
+                className="ghost"
                 onClick={async () => {
+                  if (busy) return;
                   const email = String(new FormData(document.getElementById("cms-sign-in") as HTMLFormElement).get("email") || "");
                   if (!email) return setMessage("Indiquez votre email pour recevoir le lien");
+                  setBusy("reset");
+                  setMessage("");
                   try {
                     await sendPasswordReset(email);
                     setMessage("Lien de réinitialisation envoyé");
                   } catch (error) {
                     setMessage(error instanceof Error ? error.message : "Envoi impossible");
+                  } finally {
+                    setBusy(null);
                   }
                 }}
-              >
-                Mot de passe oublié
-              </button>
+              />
             )}
           </form>
         </section>
@@ -319,16 +366,16 @@ export function App() {
   if (page === "/titles") {
     content = (
       <Page title="Titres" lede={admin ? "Le catalogue complet, avec les dépôts qui attendent une décision." : "Les titres que vous avez déposés."}>
-        <TitleTable titles={titles} admin={admin} onDecide={decide} />
+        <TitleTable titles={titles} admin={admin} busy={busy} onDecide={decide} />
       </Page>
     );
   } else if (page === "/artists" && admin) {
     content = (
       <Page title="Artistes" lede="Invitez un artiste, puis suivez les comptes déjà ouverts.">
-        <form className="panel form" onSubmit={createArtist}>
-          <label>Nom<input name="name" placeholder="Nom de l'artiste" required /></label>
-          <label>Email<input name="email" type="email" placeholder="artiste@exemple.com" required /></label>
-          <button className="primary" type="submit">Créer et envoyer l'invitation</button>
+        <form className="panel form" onSubmit={createArtist} aria-busy={busy === "artist"}>
+          <label>Nom<input name="name" placeholder="Nom de l'artiste" required disabled={busy !== null} /></label>
+          <label>Email<input name="email" type="email" placeholder="artiste@exemple.com" required disabled={busy !== null} /></label>
+          <BusyButton active={busy === "artist"} locked={busy !== null} label="Créer et envoyer l'invitation" pendingLabel="Invitation…" />
         </form>
         <ArtistTable artists={artists} />
       </Page>
@@ -336,13 +383,13 @@ export function App() {
   } else if (page === "/prices" && admin) {
     content = (
       <Page title="Paliers de prix" lede="Chaque palier est un prix enregistré chez Stripe, Apple et Google.">
-        <form className="panel form" onSubmit={createTier}>
-          <label>Nom<input name="name" placeholder="Titre standard" required /></label>
-          <label>Montant en centimes<input name="amountCents" type="number" placeholder="199" required /></label>
-          <label>Stripe price id<input name="stripePriceId" placeholder="price_..." required /></label>
-          <label>App Store product id<input name="appleProductId" placeholder="fr.omusiki..." required /></label>
-          <label>Play product id<input name="googleProductId" placeholder="title_..." required /></label>
-          <button className="primary" type="submit">Créer le palier</button>
+        <form className="panel form" onSubmit={createTier} aria-busy={busy === "tier"}>
+          <label>Nom<input name="name" placeholder="Titre standard" required disabled={busy !== null} /></label>
+          <label>Montant en centimes<input name="amountCents" type="number" placeholder="199" required disabled={busy !== null} /></label>
+          <label>Stripe price id<input name="stripePriceId" placeholder="price_..." required disabled={busy !== null} /></label>
+          <label>App Store product id<input name="appleProductId" placeholder="fr.omusiki..." required disabled={busy !== null} /></label>
+          <label>Play product id<input name="googleProductId" placeholder="title_..." required disabled={busy !== null} /></label>
+          <BusyButton active={busy === "tier"} locked={busy !== null} label="Créer le palier" pendingLabel="Création…" />
         </form>
         <TierTable tiers={tiers} />
       </Page>
@@ -350,10 +397,10 @@ export function App() {
   } else if (page === "/revenue" && admin && revenue) {
     content = (
       <Page title="Revenus artistes" lede="Chaque écoute complète crédite l'artiste de ce pourcentage de la valeur d'une écoute. Le même pourcentage s'applique au prix d'un billet de concert.">
-        <form className="panel form" onSubmit={saveRevenue}>
-          <label>Part artiste (%)<input name="artistSharePercent" type="number" min={0} max={100} defaultValue={revenue.artistSharePercent} required /></label>
-          <label>Valeur d'une écoute (centimes)<input name="viewValueCents" type="number" min={0} defaultValue={revenue.viewValueCents} required /></label>
-          <button className="primary" type="submit">Enregistrer</button>
+        <form className="panel form" onSubmit={saveRevenue} aria-busy={busy === "revenue"}>
+          <label>Part artiste (%)<input name="artistSharePercent" type="number" min={0} max={100} defaultValue={revenue.artistSharePercent} required disabled={busy !== null} /></label>
+          <label>Valeur d'une écoute (centimes)<input name="viewValueCents" type="number" min={0} defaultValue={revenue.viewValueCents} required disabled={busy !== null} /></label>
+          <BusyButton active={busy === "revenue"} locked={busy !== null} label="Enregistrer" pendingLabel="Enregistrement…" />
         </form>
       </Page>
     );
@@ -376,13 +423,13 @@ export function App() {
   } else if (page === "/concerts" && !admin) {
     content = (
       <Page title="Concerts" lede="Annoncez un concert en ligne et vendez les billets. Le lien du flux n'est visible qu'après l'achat.">
-        <form className="panel form" onSubmit={createConcert}>
-          <label>Nom<input name="name" placeholder="Soirée makossa" required /></label>
-          <label>Description<textarea name="description" placeholder="Ce que le public va entendre" /></label>
-          <label>Date<input name="startsAt" type="datetime-local" required /></label>
-          <label>Prix du billet (centimes)<input name="ticketPriceCents" type="number" min={0} placeholder="1500" required /></label>
-          <label>Lien du flux<input name="streamUrl" placeholder="https://..." /></label>
-          <button className="primary" type="submit">Publier le concert</button>
+        <form className="panel form" onSubmit={createConcert} aria-busy={busy === "concert"}>
+          <label>Nom<input name="name" placeholder="Soirée makossa" required disabled={busy !== null} /></label>
+          <label>Description<textarea name="description" placeholder="Ce que le public va entendre" disabled={busy !== null} /></label>
+          <label>Date<input name="startsAt" type="datetime-local" required disabled={busy !== null} /></label>
+          <label>Prix du billet (centimes)<input name="ticketPriceCents" type="number" min={0} placeholder="1500" required disabled={busy !== null} /></label>
+          <label>Lien du flux<input name="streamUrl" placeholder="https://..." disabled={busy !== null} /></label>
+          <BusyButton active={busy === "concert"} locked={busy !== null} label="Publier le concert" pendingLabel="Publication…" />
         </form>
         <Block title="Vos concerts">
           {concerts.length === 0 && <p className="empty">Aucun concert publié.</p>}
@@ -397,13 +444,13 @@ export function App() {
   } else if (page === "/deposit" && !admin) {
     content = (
       <Page title="Déposer un titre" lede="Ajoutez la bande-annonce et le contenu complet, puis soumettez-le.">
-        <form className="panel form" onSubmit={createTitle}>
-          <label>Titre<input name="name" placeholder="Nom du titre" required /></label>
-          <label>Genre<input name="genre" defaultValue="Makossa" /></label>
-          <label>Pays<input name="country" placeholder="Cameroun" /></label>
+        <form className="panel form" onSubmit={createTitle} aria-busy={busy === "title"}>
+          <label>Titre<input name="name" placeholder="Nom du titre" required disabled={busy !== null} /></label>
+          <label>Genre<input name="genre" defaultValue="Makossa" disabled={busy !== null} /></label>
+          <label>Pays<input name="country" placeholder="Cameroun" disabled={busy !== null} /></label>
           <label>
             Accès
-            <select name="access" defaultValue="SUBSCRIPTION">
+            <select name="access" defaultValue="SUBSCRIPTION" disabled={busy !== null}>
               <option value="FREE">Gratuit</option>
               <option value="SUBSCRIPTION">Abonnement</option>
               <option value="PURCHASE">Achat du titre</option>
@@ -411,24 +458,24 @@ export function App() {
           </label>
           <label>
             Palier
-            <select name="priceTierId">
+            <select name="priceTierId" disabled={busy !== null}>
               <option value="">Sans palier</option>
               {tiers.map((tier) => <option key={tier.id} value={tier.id}>{tier.name}</option>)}
             </select>
           </label>
-          <label>Bande-annonce<input name="trailer" type="file" accept="audio/*,video/*" /></label>
-          <label>Contenu complet<input name="full" type="file" accept="audio/*,video/*" /></label>
-          <button className="primary" type="submit">Soumettre</button>
+          <label>Bande-annonce<input name="trailer" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
+          <label>Contenu complet<input name="full" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
+          <BusyButton active={busy === "title"} locked={busy !== null} label="Soumettre" pendingLabel="Dépôt…" />
         </form>
       </Page>
     );
   } else if (page === "/account" && !admin) {
     content = (
       <Page title="Compte" lede="Le nom et la biographie visibles sur votre profil.">
-        <form className="panel form" onSubmit={saveAccount}>
-          <label>Nom<input value={accountName} onChange={(event) => setAccountName(event.target.value)} /></label>
-          <label>Biographie<textarea value={bio} onChange={(event) => setBio(event.target.value)} placeholder="Quelques lignes sur votre musique" /></label>
-          <button className="primary" type="submit">Enregistrer</button>
+        <form className="panel form" onSubmit={saveAccount} aria-busy={busy === "account"}>
+          <label>Nom<input value={accountName} onChange={(event) => setAccountName(event.target.value)} disabled={busy !== null} /></label>
+          <label>Biographie<textarea value={bio} onChange={(event) => setBio(event.target.value)} placeholder="Quelques lignes sur votre musique" disabled={busy !== null} /></label>
+          <BusyButton active={busy === "account"} locked={busy !== null} label="Enregistrer" pendingLabel="Enregistrement…" />
         </form>
       </Page>
     );
@@ -446,11 +493,11 @@ export function App() {
         </section>
         {admin && pending.length > 0 && (
           <Block title="À valider">
-            <TitleTable titles={pending} admin onDecide={decide} />
+            <TitleTable titles={pending} admin busy={busy} onDecide={decide} />
           </Block>
         )}
         <Block title={admin ? "Catalogue récent" : "Vos titres"}>
-          <TitleTable titles={titles.slice(0, 8)} admin={admin} onDecide={decide} />
+          <TitleTable titles={titles.slice(0, 8)} admin={admin} busy={busy} onDecide={decide} />
         </Block>
       </Page>
     );
@@ -501,6 +548,35 @@ function currentPage() {
   return hash.startsWith("/") ? hash : "/";
 }
 
+function BusyButton({
+  active,
+  locked,
+  label,
+  pendingLabel,
+  type = "submit",
+  className = "primary",
+  onClick,
+}: {
+  active: boolean;
+  locked: boolean;
+  label: string;
+  pendingLabel: string;
+  type?: "submit" | "button";
+  className?: string;
+  onClick?: () => void;
+}) {
+  return (
+    <button className={active ? `${className} is-busy` : className} type={type} disabled={locked} onClick={onClick} aria-busy={active}>
+      {active && <Spinner />}
+      {active ? pendingLabel : label}
+    </button>
+  );
+}
+
+function Spinner() {
+  return <span className="spinner" aria-hidden="true" />;
+}
+
 function Page({ title, lede, children }: { title: string; lede: string; children: ReactNode }) {
   return (
     <section className="view">
@@ -531,7 +607,7 @@ function Stat({ label, value }: { label: string; value: number | string }) {
   );
 }
 
-function TitleTable({ titles, admin, onDecide }: { titles: Title[]; admin: boolean; onDecide: (id: string, status: "APPROVED" | "REFUSED") => void }) {
+function TitleTable({ titles, admin, busy, onDecide }: { titles: Title[]; admin: boolean; busy: string | null; onDecide: (id: string, status: "APPROVED" | "REFUSED") => void }) {
   if (titles.length === 0) return <p className="empty">Aucun titre dans cette vue.</p>;
   const decidable = admin && titles.some((title) => title.status === "SUBMITTED");
   return (
@@ -559,8 +635,8 @@ function TitleTable({ titles, admin, onDecide }: { titles: Title[]; admin: boole
                 <td className="actions">
                   {title.status === "SUBMITTED" && (
                     <>
-                      <button className="primary" type="button" onClick={() => onDecide(title.id, "APPROVED")}>Valider</button>
-                      <button className="ghost" type="button" onClick={() => onDecide(title.id, "REFUSED")}>Refuser</button>
+                      <BusyButton active={busy === `decide:${title.id}:APPROVED`} locked={busy !== null} label="Valider" pendingLabel="Validation…" type="button" onClick={() => onDecide(title.id, "APPROVED")} />
+                      <BusyButton active={busy === `decide:${title.id}:REFUSED`} locked={busy !== null} label="Refuser" pendingLabel="Refus…" type="button" className="ghost" onClick={() => onDecide(title.id, "REFUSED")} />
                     </>
                   )}
                 </td>

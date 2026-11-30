@@ -58,6 +58,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
   },
   primaryText: { color: colors.inkOnGold, fontWeight: "700" },
+  busyRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
   ghost: {
     borderWidth: 1,
     borderColor: colors.line,

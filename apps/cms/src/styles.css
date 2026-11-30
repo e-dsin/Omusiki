@@ -64,6 +64,24 @@ label { display: grid; gap: 6px; color: var(--muted); font-size: 0.82rem; }
 }
 .form { display: grid; gap: 12px; }
 .form .primary { justify-self: start; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button.is-busy, button.is-busy:disabled {
+  opacity: 1;
+  cursor: progress;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 
 .app { min-height: 100vh; display: grid; grid-template-columns: 240px 1fr; }
 .side {

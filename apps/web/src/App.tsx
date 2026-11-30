@@ -68,7 +68,7 @@ export function App() {
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
   const [accepted, setAccepted] = useState(false);
-  const [pending, setPending] = useState<null | "email" | "google" | "apple">(null);
+  const [pending, setPending] = useState<string | null>(null);
 
   useEffect(() => {
     if (!firebaseReady) return;
@@ -154,10 +154,21 @@ export function App() {
 
   async function search(event: FormEvent) {
     event.preventDefault();
-    setTitles(await api<Title[]>(`/api/search?q=${encodeURIComponent(query)}`));
+    if (pending) return;
+    setPending("search");
+    setMessage("");
+    try {
+      setTitles(await api<Title[]>(`/api/search?q=${encodeURIComponent(query)}`));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Recherche impossible");
+    } finally {
+      setPending(null);
+    }
   }
 
   async function openTitle(title: Title, kind: "trailer" | "full") {
+    if (pending) return;
+    setPending(`${kind}:${title.id}`);
     setSelected(title);
     setMessage("");
     try {
@@ -168,22 +179,37 @@ export function App() {
     } catch (error) {
       setPlayback(null);
       setMessage(error instanceof Error ? error.message : "Lecture impossible");
+    } finally {
+      setPending(null);
     }
   }
 
   async function checkout(body: { planId?: string; concertId?: string }) {
-    const session = await api<{ url: string | null; message?: string }>("/api/checkout/stripe", {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-    if (session.url) window.location.href = session.url;
-    else {
+    const key = body.concertId ? `concert:${body.concertId}` : `plan:${body.planId}`;
+    if (pending) return;
+    setPending(key);
+    setMessage("");
+    let redirecting = false;
+    try {
+      const session = await api<{ url: string | null; message?: string }>("/api/checkout/stripe", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      if (session.url) {
+        redirecting = true;
+        window.location.href = session.url;
+        return;
+      }
       setMessage(session.message || "Stripe n'est pas configuré");
       if (body.planId) {
         const me = await api<Viewer & { subscription?: { name: string; interval: string; expiresAt: string | null } | null }>("/api/me");
         setSubscription(me.subscription ?? null);
       }
       if (body.concertId) setConcerts(await api<Concert[]>("/api/concerts"));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Paiement impossible");
+    } finally {
+      if (!redirecting) setPending(null);
     }
   }
 
@@ -203,8 +229,18 @@ export function App() {
 
   async function saveProfile(event: FormEvent) {
     event.preventDefault();
-    const updated = await api<Viewer>("/api/me", { method: "PATCH", body: JSON.stringify({ name }) });
-    setViewer(updated);
+    if (pending) return;
+    setPending("profile");
+    setMessage("");
+    try {
+      const updated = await api<Viewer>("/api/me", { method: "PATCH", body: JSON.stringify({ name }) });
+      setViewer(updated);
+      setMessage("Compte mis à jour");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Enregistrement impossible");
+    } finally {
+      setPending(null);
+    }
   }
 
   const page = legalPage(path);
@@ -282,9 +318,12 @@ export function App() {
             <span>Catalogue</span>
           </div>
         </div>
-        <form className="search" onSubmit={search}>
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Titre, artiste, genre" aria-label="Recherche" />
-          <button className="primary" type="submit">Rechercher</button>
+        <form className="search" onSubmit={search} aria-busy={pending === "search"}>
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Titre, artiste, genre" aria-label="Recherche" disabled={pending !== null} />
+          <button className={pending === "search" ? "primary is-busy" : "primary"} type="submit" disabled={pending !== null}>
+            {pending === "search" && <Spinner />}
+            {pending === "search" ? "Recherche…" : "Rechercher"}
+          </button>
         </form>
         <div className="account-chip">
           <span>{viewer?.name || viewer?.email}</span>
@@ -314,9 +353,15 @@ export function App() {
               <h3>{title.name}</h3>
               <p className="muted">{title.artistName} · {title.genre}</p>
               <div className="actions">
-                <button className="ghost" type="button" onClick={() => openTitle(title, "trailer")}>Bande-annonce</button>
-                <button className="primary" type="button" onClick={() => openTitle(title, "full")}>Écouter</button>
-                <button className="ghost" type="button" onClick={() => shareTitle(title)}>Partager</button>
+                <button className={pending === `trailer:${title.id}` ? "ghost is-busy" : "ghost"} type="button" disabled={pending !== null} onClick={() => openTitle(title, "trailer")}>
+                  {pending === `trailer:${title.id}` && <Spinner />}
+                  {pending === `trailer:${title.id}` ? "Bande-annonce…" : "Bande-annonce"}
+                </button>
+                <button className={pending === `full:${title.id}` ? "primary is-busy" : "primary"} type="button" disabled={pending !== null} onClick={() => openTitle(title, "full")}>
+                  {pending === `full:${title.id}` && <Spinner />}
+                  {pending === `full:${title.id}` ? "Lecture…" : "Écouter"}
+                </button>
+                <button className="ghost" type="button" disabled={pending !== null} onClick={() => shareTitle(title)}>Partager</button>
               </div>
               {shareId === title.id && <ShareLinks title={title} />}
             </article>
@@ -348,10 +393,16 @@ export function App() {
               <small>Titres gratuits seulement</small>
             </article>
             {plans.map((plan) => (
-              <button className="plan" key={plan.id} type="button" onClick={() => checkout({ planId: plan.id })}>
-                <span>{plan.name}</span>
-                <strong>{(plan.amountCents / 100).toFixed(2)} {plan.currency.toUpperCase()}</strong>
-                <small>{plan.interval === "year" ? "Pendant un an" : "Pendant un mois"}</small>
+              <button className={pending === `plan:${plan.id}` ? "plan is-busy" : "plan"} key={plan.id} type="button" disabled={pending !== null} onClick={() => checkout({ planId: plan.id })}>
+                {pending === `plan:${plan.id}` ? (
+                  <span><Spinner /> Activation…</span>
+                ) : (
+                  <>
+                    <span>{plan.name}</span>
+                    <strong>{(plan.amountCents / 100).toFixed(2)} {plan.currency.toUpperCase()}</strong>
+                    <small>{plan.interval === "year" ? "Pendant un an" : "Pendant un mois"}</small>
+                  </>
+                )}
               </button>
             ))}
           </div>
@@ -368,19 +419,25 @@ export function App() {
                 {concert.streamUrl ? (
                   <a href={concert.streamUrl} target="_blank" rel="noreferrer">Rejoindre le concert</a>
                 ) : (
-                  <button className="primary" type="button" onClick={() => checkout({ concertId: concert.id })}>Prendre un billet</button>
+                  <button className={pending === `concert:${concert.id}` ? "primary is-busy" : "primary"} type="button" disabled={pending !== null} onClick={() => checkout({ concertId: concert.id })}>
+                    {pending === `concert:${concert.id}` && <Spinner />}
+                    {pending === `concert:${concert.id}` ? "Billet…" : "Prendre un billet"}
+                  </button>
                 )}
               </article>
             ))}
           </div>
         </section>
-        <form className="account" onSubmit={saveProfile}>
+        <form className="account" onSubmit={saveProfile} aria-busy={pending === "profile"}>
           <h2>Compte</h2>
           <label>
             Nom
-            <input value={name} onChange={(event) => setName(event.target.value)} />
+            <input value={name} onChange={(event) => setName(event.target.value)} disabled={pending !== null} />
           </label>
-          <button className="primary" type="submit">Enregistrer</button>
+          <button className={pending === "profile" ? "primary is-busy" : "primary"} type="submit" disabled={pending !== null}>
+            {pending === "profile" && <Spinner />}
+            {pending === "profile" ? "Enregistrement…" : "Enregistrer"}
+          </button>
         </form>
         <LegalLinks />
       </main>
