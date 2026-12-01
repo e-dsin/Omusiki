@@ -1,0 +1,144 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { api } from "../api";
+import { Account } from "./account";
+import { Concerts } from "./concerts";
+import { Home } from "./home";
+import { Plans } from "./plans";
+import type { Concert, Plan, Subscription, Title, Viewer } from "./types";
+import { Watch } from "./watch";
+
+const nav = [
+  ["/", "Accueil", "home"],
+  ["/abonnements", "Abonnements", "plans"],
+  ["/concerts", "Concerts", "live"],
+  ["/compte", "Compte", "user"],
+] as const;
+
+export function Studio({ onSignOut }: { onSignOut: () => void }) {
+  const path = window.location.pathname;
+  const params = new URLSearchParams(window.location.search);
+  const query = params.get("q")?.trim() || "";
+  const shared = params.get("titre");
+  const watchId = path.startsWith("/titre/") ? decodeURIComponent(path.slice("/titre/".length).split("/")[0] || "") : "";
+  const [viewer, setViewer] = useState<Viewer | null>(null);
+  const [titles, setTitles] = useState<Title[] | null>(null);
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [concerts, setConcerts] = useState<Concert[]>([]);
+  const [subscription, setSubscription] = useState<Subscription | null>(null);
+  const [draft, setDraft] = useState(query);
+  const signOut = useRef(onSignOut);
+  signOut.current = onSignOut;
+
+  useEffect(() => {
+    if (shared) window.location.replace(`/titre/${encodeURIComponent(shared)}?lecture=bande-annonce`);
+  }, [shared]);
+
+  useEffect(() => {
+    if (shared) return;
+    let cancel = false;
+    api<Viewer & { subscription?: Subscription | null }>("/api/me").then((me) => {
+      if (cancel) return;
+      setViewer(me);
+      setSubscription(me.subscription ?? null);
+    }).catch((error: unknown) => {
+      if (cancel || error instanceof TypeError) return;
+      signOut.current();
+    });
+    const request = path === "/recherche" && query
+      ? api<Title[]>(`/api/search?q=${encodeURIComponent(query)}`)
+      : api<Title[]>("/api/titles");
+    request.then((rows) => {
+      if (!cancel) setTitles(rows);
+    }).catch(() => {
+      if (!cancel) setTitles([]);
+    });
+    api<Plan[]>("/api/plans").then((rows) => {
+      if (!cancel) setPlans(rows);
+    }).catch(() => undefined);
+    api<Concert[]>("/api/concerts").then((rows) => {
+      if (!cancel) setConcerts(rows);
+    }).catch(() => undefined);
+    return () => {
+      cancel = true;
+    };
+  }, [path, query, shared]);
+
+  function search(event: FormEvent) {
+    event.preventDefault();
+    const next = draft.trim();
+    window.location.href = next ? `/recherche?q=${encodeURIComponent(next)}` : "/";
+  }
+
+  const initial = (viewer?.name || viewer?.email || "?").trim().charAt(0).toUpperCase();
+  let page = <Home titles={titles || []} loading={titles === null} query={path === "/recherche" ? query : ""} />;
+  if (watchId) page = <Watch id={watchId} catalog={titles || []} />;
+  else if (path === "/abonnements") page = <Plans plans={plans} subscription={subscription} onSubscription={setSubscription} />;
+  else if (path === "/concerts") page = <Concerts concerts={concerts} onChange={setConcerts} />;
+  else if (path === "/compte") page = <Account viewer={viewer} onSaved={setViewer} onSignOut={onSignOut} />;
+  else if (path !== "/" && path !== "/recherche") {
+    page = (
+      <section className="yt-page">
+        <h1>Page introuvable</h1>
+        <p className="lede">Cette adresse ne correspond à aucune page.</p>
+        <a className="primary" href="/">Retour à l'accueil</a>
+      </section>
+    );
+  }
+
+  return (
+    <div className="studio">
+      <header className="studio-top">
+        <a className="yt-logo" href="/">
+          <span className="mark" aria-hidden="true">Ô</span>
+          <strong>Ô musiki</strong>
+        </a>
+        <form className="yt-search" onSubmit={search} role="search">
+          <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Rechercher" aria-label="Recherche" />
+          <button type="submit" aria-label="Rechercher">
+            <Icon name="search" />
+          </button>
+        </form>
+        <a className="yt-avatar" href="/compte" aria-label="Compte">{initial}</a>
+      </header>
+      <div className="studio-frame">
+        <nav className="studio-side" aria-label="Principal">
+          {nav.map(([href, label, icon]) => (
+            <a key={href} href={href} aria-current={current(href, path) ? "page" : undefined}>
+              <Icon name={icon} />
+              {label}
+            </a>
+          ))}
+        </nav>
+        <main className="studio-main">{page}</main>
+      </div>
+      <nav className="studio-tabs" aria-label="Principal">
+        {nav.map(([href, label, icon]) => (
+          <a key={href} href={href} aria-current={current(href, path) ? "page" : undefined}>
+            <Icon name={icon} />
+            {label}
+          </a>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+function current(href: string, path: string) {
+  if (href === "/") return path === "/" || path === "/recherche" || path.startsWith("/titre/");
+  return path === href;
+}
+
+function Icon({ name }: { name: "home" | "plans" | "live" | "user" | "search" }) {
+  const paths = {
+    home: "M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z",
+    plans: "M4 5h16v3H4zm0 5h16v9H4zm3 3v3h4v-3z",
+    live: "M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5zm0-3a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm7.1 2.2 1.2 1.2a9 9 0 0 1 0 12.2l-1.2 1.2a7.2 7.2 0 0 0 0-14.6zM4.9 6.2a7.2 7.2 0 0 0 0 14.6L3.7 19.6a9 9 0 0 1 0-12.2z",
+    user: "M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4zm0 2c-4 0-7 2-7 4.5V20h14v-1.5C19 16 16 14 12 14z",
+    search: "M10.5 4a6.5 6.5 0 1 1-4.1 11.5L3 18.9 4.1 20l3.4-3.4A6.5 6.5 0 0 1 10.5 4zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z",
+  };
+  return (
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+      <path fill="currentColor" d={paths[name]} />
+    </svg>
+  );
+}
