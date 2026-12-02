@@ -17,7 +17,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export interface Viewer { name: string; email: string; role: string; bio?: string }
-export interface Title { id: string; name: string; genre: string; status: string; access: string; artistName?: string }
+export interface Title { id: string; name: string; genre: string; status: string; access: string; artistName?: string; deletedAt?: string | null }
 export interface Tier { id: string; name: string; amountCents: number }
 export interface ArtistAccount { id: string; name: string; email: string; titles: number }
 export interface RevenueSetting { artistSharePercent: number; viewValueCents: number; currency: string }

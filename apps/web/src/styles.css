@@ -596,7 +596,7 @@ a[aria-disabled="true"] { pointer-events: none; opacity: 0.45; }
   overflow: hidden;
   aspect-ratio: 16 / 9;
 }
-.yt-stage video, .yt-stage .yt-thumb { width: 100%; height: 100%; }
+.yt-stage video, .yt-stage .yt-thumb, .yt-stage mux-player { width: 100%; height: 100%; display: block; }
 .yt-stage audio { width: calc(100% - 32px); }
 .yt-byline, .yt-description { color: #aaaaaa; }
 .yt-description { max-width: 70ch; white-space: pre-wrap; }

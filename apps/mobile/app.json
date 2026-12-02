@@ -15,7 +15,11 @@
     },
     "plugins": [
       "expo-apple-authentication",
-      "expo-video"
+      "expo-video",
+      [
+        "@mux/mux-react-native-player/plugin",
+        { "enablePictureInPicture": true }
+      ]
     ]
   }
 }

@@ -43,7 +43,9 @@ export interface Plan extends StorePrice {
 }
 
 export interface Playback {
+  playbackId?: string | null;
   hlsUrl: string | null;
+  token?: string | null;
 }
 
 export async function api<T>(path: string, token: string | null, init: RequestInit = {}): Promise<T> {

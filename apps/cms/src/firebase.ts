@@ -62,7 +62,11 @@ export async function sendPasswordReset(email: string) {
   await sendPasswordResetEmail(firebaseAuth(), email);
 }
 
+export async function disconnectFirebase() {
+  if (firebaseReady && getApps().some((app) => app.name === "cms")) await signOut(firebaseAuth());
+}
+
 export async function signOutFirebase() {
-  if (firebaseReady) await signOut(firebaseAuth());
+  await disconnectFirebase();
   localStorage.removeItem(tokenKey);
 }

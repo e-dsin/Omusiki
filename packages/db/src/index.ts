@@ -172,7 +172,7 @@ async function creditArtist(input: {
 
 export async function recordView(input: { userId: string; titleId: string; secondsHeard: number }) {
   const title = await prisma.title.findUnique({ where: { id: input.titleId } });
-  if (!title || title.status !== "APPROVED") {
+  if (!title || title.deletedAt || title.status !== "APPROVED") {
     const error = new Error("Not found") as Error & { status?: number };
     error.status = 404;
     throw error;
@@ -253,6 +253,15 @@ export async function indexTitle(title: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify([title]),
+  });
+}
+
+export async function unindexTitle(id: string) {
+  const host = process.env.MEILI_HOST;
+  if (!host) return;
+  await fetch(`${host}/indexes/titles/documents/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${process.env.MEILI_MASTER_KEY ?? ""}` },
   });
 }
 

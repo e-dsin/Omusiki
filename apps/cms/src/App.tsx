@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import {
+  disconnectFirebase,
   firebaseAuth,
   firebaseReady,
   remember,
@@ -24,9 +25,22 @@ export function App() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [page, setPage] = useState(currentPage);
+  const devSignIn = useRef(false);
 
   async function refresh() {
     const me = await api<Viewer>("/api/me");
+    setViewer(me);
+    setAccountName(me.name);
+    setBio(me.bio || "");
+    if (me.role !== "ADMIN" && me.role !== "ARTIST") {
+      setTitles([]);
+      setTiers([]);
+      setArtists([]);
+      setRevenue(null);
+      setWallet(null);
+      setConcerts([]);
+      return;
+    }
     const [studio, priceTiers, roster, setting, artistWallet, artistConcerts] = await Promise.all([
       api<Title[]>("/api/studio/titles"),
       api<Tier[]>("/api/price-tiers"),
@@ -35,9 +49,6 @@ export function App() {
       me.role === "ARTIST" ? api<WalletView>("/api/studio/wallet").catch(() => null) : Promise.resolve(null),
       me.role === "ARTIST" ? api<ConcertDraft[]>("/api/studio/concerts").catch(() => []) : Promise.resolve([]),
     ]);
-    setViewer(me);
-    setAccountName(me.name);
-    setBio(me.bio || "");
     setTitles(studio);
     setTiers(priceTiers);
     setArtists(roster);
@@ -49,7 +60,8 @@ export function App() {
   useEffect(() => {
     if (!firebaseReady) return;
     return onAuthStateChanged(firebaseAuth(), async (user) => {
-      setToken(user ? await remember(user) : null);
+      if (user) setToken(await remember(user));
+      else setToken(localStorage.getItem("omusiki_cms_token"));
     });
   }, []);
 
@@ -67,7 +79,9 @@ export function App() {
     if (!viewer) return;
     const allowed = viewer.role === "ADMIN"
       ? ["/", "/titles", "/artists", "/prices", "/revenue"]
-      : ["/", "/titles", "/deposit", "/concerts", "/wallet", "/account"];
+      : viewer.role === "ARTIST"
+        ? ["/", "/titles", "/deposit", "/concerts", "/wallet", "/account"]
+        : ["/"];
     if (!allowed.includes(page)) location.hash = "#/";
   }, [viewer, page]);
 
@@ -81,13 +95,18 @@ export function App() {
     const password = String(form.get("password") || "");
     const displayName = String(form.get("name") || "");
     try {
-      if (firebaseReady) {
+      if (firebaseReady && !devSignIn.current) {
+        if (password.length < 6) {
+          setMessage("Le mot de passe doit contenir au moins 6 caractères.");
+          return;
+        }
         setToken(await signInWithEmail(email, password));
         return;
       }
+      if (firebaseReady) await disconnectFirebase();
       const session = await api<{ token: string }>("/api/auth/dev-session", {
         method: "POST",
-        body: JSON.stringify({ email, name: displayName || email, role: form.get("role") }),
+        body: JSON.stringify({ email, name: displayName || email, role: form.get("role") || "ARTIST" }),
       });
       localStorage.setItem("omusiki_cms_token", session.token);
       setToken(session.token);
@@ -95,6 +114,7 @@ export function App() {
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Connexion impossible");
     } finally {
+      devSignIn.current = false;
       setBusy(null);
     }
   }
@@ -104,7 +124,8 @@ export function App() {
     if (busy) return;
     setBusy("artist");
     setMessage("");
-    const form = new FormData(event.currentTarget);
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     try {
       const created = await api<{ email: string; emailed: boolean; temporaryPassword?: string }>(
         "/api/admin/artists",
@@ -115,7 +136,7 @@ export function App() {
           ? `Invitation envoyée à ${created.email}`
           : `Compte créé pour ${created.email}. Mot de passe temporaire : ${created.temporaryPassword}`,
       );
-      event.currentTarget.reset();
+      formElement.reset();
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Création impossible");
@@ -152,7 +173,8 @@ export function App() {
     if (busy) return;
     setBusy("concert");
     setMessage("");
-    const form = new FormData(event.currentTarget);
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     try {
       await api("/api/studio/concerts", {
         method: "POST",
@@ -165,7 +187,7 @@ export function App() {
         }),
       });
       setMessage("Concert publié");
-      event.currentTarget.reset();
+      formElement.reset();
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Publication impossible");
@@ -195,7 +217,8 @@ export function App() {
     if (busy) return;
     setBusy("title");
     setMessage("");
-    const form = new FormData(event.currentTarget);
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     try {
       const title = await api<Title>("/api/studio/titles", {
         method: "POST",
@@ -211,7 +234,7 @@ export function App() {
       await uploadKind(title.id, "full", form.get("full") as File);
       await api(`/api/studio/titles/${title.id}/submit`, { method: "POST" });
       setMessage(`« ${title.name} » soumis.`);
-      event.currentTarget.reset();
+      formElement.reset();
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Dépôt impossible");
@@ -222,11 +245,36 @@ export function App() {
 
   async function uploadKind(titleId: string, kind: "trailer" | "full", file: File | null) {
     if (!file || !file.size) return;
-    const upload = await api<{ uploadUrl: string | null }>(`/api/studio/titles/${titleId}/uploads`, {
+    const upload = await api<{ uploadId?: string; uploadUrl: string | null }>(`/api/studio/titles/${titleId}/uploads`, {
       method: "POST",
       body: JSON.stringify({ kind }),
     });
     if (upload.uploadUrl) await fetch(upload.uploadUrl, { method: "PUT", body: file });
+    if (!upload.uploadId || upload.uploadId.startsWith("dev-")) return;
+    try {
+      await api(`/api/studio/titles/${titleId}/uploads/${encodeURIComponent(upload.uploadId)}/complete`, {
+        method: "POST",
+        body: JSON.stringify({ kind }),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message !== "Request failed") throw error;
+    }
+  }
+
+  async function removeTitle(id: string, deleted: boolean) {
+    if (busy) return;
+    setBusy(`${deleted ? "remove" : "restore"}:${id}`);
+    setMessage("");
+    try {
+      await api(`/api/admin/titles/${id}/deletion`, { method: "POST", body: JSON.stringify({ deleted }) });
+      setMessage(deleted ? "Titre retiré du catalogue" : "Titre restauré");
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Retrait impossible");
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function decide(id: string, status: "APPROVED" | "REFUSED") {
@@ -249,7 +297,8 @@ export function App() {
     if (busy) return;
     setBusy("tier");
     setMessage("");
-    const form = new FormData(event.currentTarget);
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     try {
       await api("/api/admin/price-tiers", {
         method: "POST",
@@ -262,7 +311,7 @@ export function App() {
         }),
       });
       setMessage("Palier créé");
-      event.currentTarget.reset();
+      formElement.reset();
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Création impossible");
@@ -280,7 +329,7 @@ export function App() {
             <p className="eyebrow">Backoffice</p>
             <h1>Ô musiki</h1>
           </div>
-          <p className="lede">Connectez-vous avec le mot de passe choisi après l'invitation reçue par email.</p>
+          <p className="lede">Une invitation utilise le mot de passe. Le compte artiste de démonstration entre avec le rôle Artiste, sans mot de passe.</p>
           {message && <p className="notice">{message}</p>}
           <form id="cms-sign-in" className="form" onSubmit={signIn} aria-busy={busy === "signin" || busy === "reset"}>
             <label>
@@ -290,25 +339,41 @@ export function App() {
             {firebaseReady && (
               <label>
                 Mot de passe
-                <input name="password" type="password" placeholder="6 caractères minimum" required minLength={6} disabled={busy !== null} />
+                <input name="password" type="password" placeholder="6 caractères minimum" disabled={busy !== null} />
               </label>
             )}
-            {!firebaseReady && (
+            <label>
+              Nom
+              <input name="name" placeholder="Votre nom" disabled={busy !== null} />
+            </label>
+            <label>
+              Rôle
+              <select name="role" defaultValue="ARTIST" disabled={busy !== null}>
+                <option value="ARTIST">Artiste</option>
+                <option value="ADMIN">Administrateur</option>
+              </select>
+            </label>
+            {firebaseReady ? (
               <>
-                <label>
-                  Nom
-                  <input name="name" placeholder="Votre nom" disabled={busy !== null} />
-                </label>
-                <label>
-                  Rôle
-                  <select name="role" defaultValue="ADMIN" disabled={busy !== null}>
-                    <option value="ADMIN">Administrateur</option>
-                    <option value="ARTIST">Artiste</option>
-                  </select>
-                </label>
+                <BusyButton
+                  active={busy === "signin" && !devSignIn.current}
+                  locked={busy !== null}
+                  label="Entrer"
+                  pendingLabel="Connexion…"
+                  onClick={() => { devSignIn.current = false; }}
+                />
+                <BusyButton
+                  active={busy === "signin" && devSignIn.current}
+                  locked={busy !== null}
+                  label="Entrer avec ce rôle"
+                  pendingLabel="Connexion…"
+                  className="ghost"
+                  onClick={() => { devSignIn.current = true; }}
+                />
               </>
+            ) : (
+              <BusyButton active={busy === "signin"} locked={busy !== null} label="Entrer" pendingLabel="Connexion…" />
             )}
-            <BusyButton active={busy === "signin"} locked={busy !== null} label="Entrer" pendingLabel="Connexion…" />
             {firebaseReady && (
               <BusyButton
                 active={busy === "reset"}
@@ -341,6 +406,7 @@ export function App() {
   }
 
   const admin = viewer?.role === "ADMIN";
+  const artist = viewer?.role === "ARTIST";
   const nav = admin
     ? [
         ["/", "Tableau de bord"],
@@ -349,24 +415,27 @@ export function App() {
         ["/prices", "Paliers"],
         ["/revenue", "Revenus"],
       ]
-    : [
+    : artist
+    ? [
         ["/", "Tableau de bord"],
         ["/titles", "Titres"],
         ["/deposit", "Déposer"],
         ["/concerts", "Concerts"],
         ["/wallet", "Portefeuille"],
         ["/account", "Compte"],
-      ];
+      ]
+    : [];
 
-  const submitted = titles.filter((title) => title.status === "SUBMITTED").length;
-  const approved = titles.filter((title) => title.status === "APPROVED").length;
+  const activeTitles = titles.filter((title) => !title.deletedAt);
+  const submitted = activeTitles.filter((title) => title.status === "SUBMITTED").length;
+  const approved = activeTitles.filter((title) => title.status === "APPROVED").length;
 
   let content: ReactNode = null;
-  const pending = titles.filter((title) => title.status === "SUBMITTED");
-  if (page === "/titles") {
+  const pending = activeTitles.filter((title) => title.status === "SUBMITTED");
+  if (page === "/titles" && (admin || artist)) {
     content = (
-      <Page title="Titres" lede={admin ? "Le catalogue complet, avec les dépôts qui attendent une décision." : "Les titres que vous avez déposés."}>
-        <TitleTable titles={titles} admin={admin} busy={busy} onDecide={decide} />
+      <Page title="Titres" lede={admin ? "Le catalogue complet, avec les dépôts qui attendent une décision. Un titre retiré reste en base et disparaît du catalogue." : "Les titres que vous avez déposés."}>
+        <TitleTable titles={titles} admin={admin} busy={busy} onDecide={decide} onRemove={admin ? removeTitle : undefined} />
       </Page>
     );
   } else if (page === "/artists" && admin) {
@@ -404,7 +473,7 @@ export function App() {
         </form>
       </Page>
     );
-  } else if (page === "/wallet" && !admin && wallet) {
+  } else if (page === "/wallet" && artist && wallet) {
     content = (
       <Page title="Portefeuille" lede={`Chaque écoute vous reverse ${wallet.sharePercent} % de ${(wallet.viewValueCents / 100).toFixed(2)} ${wallet.currency.toUpperCase()}.`}>
         <section className="stats">
@@ -420,7 +489,7 @@ export function App() {
         </Block>
       </Page>
     );
-  } else if (page === "/concerts" && !admin) {
+  } else if (page === "/concerts" && artist) {
     content = (
       <Page title="Concerts" lede="Annoncez un concert en ligne et vendez les billets. Le lien du flux n'est visible qu'après l'achat.">
         <form className="panel form" onSubmit={createConcert} aria-busy={busy === "concert"}>
@@ -441,7 +510,7 @@ export function App() {
         </Block>
       </Page>
     );
-  } else if (page === "/deposit" && !admin) {
+  } else if (page === "/deposit" && artist) {
     content = (
       <Page title="Déposer un titre" lede="Ajoutez la bande-annonce et le contenu complet, puis soumettez-le.">
         <form className="panel form" onSubmit={createTitle} aria-busy={busy === "title"}>
@@ -469,7 +538,7 @@ export function App() {
         </form>
       </Page>
     );
-  } else if (page === "/account" && !admin) {
+  } else if (page === "/account" && artist) {
     content = (
       <Page title="Compte" lede="Le nom et la biographie visibles sur votre profil.">
         <form className="panel form" onSubmit={saveAccount} aria-busy={busy === "account"}>
@@ -479,6 +548,12 @@ export function App() {
         </form>
       </Page>
     );
+  } else if (viewer && !admin && !artist) {
+    content = (
+      <Page title="Dépôt indisponible" lede="Ce compte n'est pas un compte artiste, donc le studio refuse chaque dépôt.">
+        <p className="lede">Sortez, puis entrez avec artiste@omusiki.test et le rôle Artiste.</p>
+      </Page>
+    );
   } else {
     content = (
       <Page
@@ -486,18 +561,18 @@ export function App() {
         lede={admin ? "L'état du catalogue et les dépôts qui attendent une décision." : "Votre activité dans le studio."}
       >
         <section className="stats">
-          <Stat label="Titres" value={titles.length} />
+          <Stat label="Titres" value={activeTitles.length} />
           <Stat label="À valider" value={submitted} />
           <Stat label="Validés" value={approved} />
-          <Stat label={admin ? "Artistes" : "Brouillons"} value={admin ? artists.length : titles.filter((title) => title.status === "DRAFT").length} />
+          <Stat label={admin ? "Artistes" : "Brouillons"} value={admin ? artists.length : activeTitles.filter((title) => title.status === "DRAFT").length} />
         </section>
         {admin && pending.length > 0 && (
           <Block title="À valider">
-            <TitleTable titles={pending} admin busy={busy} onDecide={decide} />
+            <TitleTable titles={pending} admin busy={busy} onDecide={decide} onRemove={removeTitle} />
           </Block>
         )}
         <Block title={admin ? "Catalogue récent" : "Vos titres"}>
-          <TitleTable titles={titles.slice(0, 8)} admin={admin} busy={busy} onDecide={decide} />
+          <TitleTable titles={(admin ? titles : activeTitles).slice(0, 8)} admin={admin} busy={busy} onDecide={decide} onRemove={admin ? removeTitle : undefined} />
         </Block>
       </Page>
     );
@@ -607,9 +682,8 @@ function Stat({ label, value }: { label: string; value: number | string }) {
   );
 }
 
-function TitleTable({ titles, admin, busy, onDecide }: { titles: Title[]; admin: boolean; busy: string | null; onDecide: (id: string, status: "APPROVED" | "REFUSED") => void }) {
+function TitleTable({ titles, admin, busy, onDecide, onRemove }: { titles: Title[]; admin: boolean; busy: string | null; onDecide: (id: string, status: "APPROVED" | "REFUSED") => void; onRemove?: (id: string, deleted: boolean) => void }) {
   if (titles.length === 0) return <p className="empty">Aucun titre dans cette vue.</p>;
-  const decidable = admin && titles.some((title) => title.status === "SUBMITTED");
   return (
     <div className="table-wrap">
       <table>
@@ -620,7 +694,7 @@ function TitleTable({ titles, admin, busy, onDecide }: { titles: Title[]; admin:
             <th>Genre</th>
             <th>Accès</th>
             <th>Statut</th>
-            {decidable && <th></th>}
+            {admin && <th></th>}
           </tr>
         </thead>
         <tbody>
@@ -630,14 +704,20 @@ function TitleTable({ titles, admin, busy, onDecide }: { titles: Title[]; admin:
               {admin && <td>{title.artistName}</td>}
               <td>{title.genre}</td>
               <td>{accessLabel(title.access)}</td>
-              <td><span className={`badge ${title.status.toLowerCase()}`}>{statusLabel(title.status)}</span></td>
-              {decidable && (
+              <td><span className={`badge ${title.deletedAt ? "deleted" : title.status.toLowerCase()}`}>{title.deletedAt ? "Supprimé" : statusLabel(title.status)}</span></td>
+              {admin && (
                 <td className="actions">
-                  {title.status === "SUBMITTED" && (
+                  {!title.deletedAt && title.status === "SUBMITTED" && (
                     <>
                       <BusyButton active={busy === `decide:${title.id}:APPROVED`} locked={busy !== null} label="Valider" pendingLabel="Validation…" type="button" onClick={() => onDecide(title.id, "APPROVED")} />
                       <BusyButton active={busy === `decide:${title.id}:REFUSED`} locked={busy !== null} label="Refuser" pendingLabel="Refus…" type="button" className="ghost" onClick={() => onDecide(title.id, "REFUSED")} />
                     </>
+                  )}
+                  {onRemove && !title.deletedAt && (
+                    <BusyButton active={busy === `remove:${title.id}`} locked={busy !== null} label="Retirer" pendingLabel="Retrait…" type="button" className="ghost" onClick={() => onRemove(title.id, true)} />
+                  )}
+                  {onRemove && title.deletedAt && (
+                    <BusyButton active={busy === `restore:${title.id}`} locked={busy !== null} label="Restaurer" pendingLabel="Restauration…" type="button" onClick={() => onRemove(title.id, false)} />
                   )}
                 </td>
               )}

@@ -68,7 +68,7 @@ export async function onTitleApproved(titleId: string) {
     where: { id: titleId },
     include: { artist: { include: { user: true } } },
   });
-  if (!title || title.status !== "APPROVED") return { ignored: true };
+  if (!title || title.deletedAt || title.status !== "APPROVED") return { ignored: true };
   await indexTitle({
     id: title.id,
     name: title.name,

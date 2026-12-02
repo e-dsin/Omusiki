@@ -1,7 +1,15 @@
 import { useEffect, useState } from "react";
+import MuxPlayer from "@mux/mux-player-react";
 import { api } from "../api";
 import type { Playback, Title } from "./types";
 import { ShareLinks, Spinner, Thumb, accessLabel } from "./ui";
+
+function muxPlaybackId(playback: Playback) {
+  const explicit = playback.playbackId?.trim();
+  if (explicit && !explicit.startsWith("http")) return explicit;
+  const fromUrl = playback.hlsUrl?.match(/stream\.mux\.com\/([^./?]+)/);
+  return fromUrl?.[1] ?? null;
+}
 
 export function Watch({ id, catalog }: { id: string; catalog: Title[] }) {
   const [title, setTitle] = useState<Title | null>(catalog.find((item) => item.id === id) || null);
@@ -10,6 +18,27 @@ export function Watch({ id, catalog }: { id: string; catalog: Title[] }) {
   const [message, setMessage] = useState("");
   const [shareOpen, setShareOpen] = useState(false);
   const related = catalog.filter((item) => item.id !== id).slice(0, 8);
+  const playbackId = playback ? muxPlaybackId(playback) : null;
+  const [publicStream, setPublicStream] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!playbackId || !playback?.token) {
+      setPublicStream(playbackId ? true : null);
+      return;
+    }
+    let cancel = false;
+    setPublicStream(null);
+    fetch(`https://stream.mux.com/${playbackId}.m3u8`)
+      .then((response) => {
+        if (!cancel) setPublicStream(response.ok);
+      })
+      .catch(() => {
+        if (!cancel) setPublicStream(false);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [playbackId, playback?.token]);
 
   useEffect(() => {
     let cancel = false;
@@ -64,7 +93,18 @@ export function Watch({ id, catalog }: { id: string; catalog: Title[] }) {
     <div className="yt-watch">
       <section>
         <div className="yt-stage">
-          {playback?.hlsUrl?.includes(".m3u8") ? (
+          {playbackId && publicStream !== null ? (
+            <MuxPlayer
+              playbackId={playbackId}
+              tokens={playback?.token && publicStream === false ? { playback: playback.token } : undefined}
+              streamType="on-demand"
+              autoPlay
+              accentColor="#e254d4"
+              metadataVideoId={title?.id}
+              metadataVideoTitle={title?.name}
+              title={title?.name}
+            />
+          ) : playback?.hlsUrl?.includes(".m3u8") ? (
             <video src={playback.hlsUrl} controls autoPlay />
           ) : playback?.hlsUrl ? (
             <audio src={playback.hlsUrl} controls autoPlay />

@@ -39,6 +39,7 @@ export interface Concert {
 }
 
 export interface Playback {
+  playbackId?: string | null;
   hlsUrl: string | null;
   token: string | null;
 }

@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "start": "tsx src/index.ts"
+    "start": "tsx src/index.ts",
+    "set-admin": "tsx src/set-admin-claim.ts"
   },
   "dependencies": {
     "@mux/mux-node": "^11.1.0",

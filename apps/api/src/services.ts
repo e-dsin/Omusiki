@@ -50,13 +50,39 @@ export async function createDirectUpload(passthrough: Record<string, string>) {
     return { uploadId: `dev-${Date.now()}`, uploadUrl: null as string | null };
   }
   const upload = await mux.video.uploads.create({
-    cors_origin: process.env.WEB_ORIGIN || "http://localhost:5173",
+    cors_origin: "*",
     new_asset_settings: {
-      playback_policy: ["public"],
+      playback_policies: ["public"],
       passthrough: JSON.stringify(passthrough),
     },
   });
   return { uploadId: upload.id, uploadUrl: upload.url };
+}
+
+export async function resolveDirectUpload(uploadId: string) {
+  const mux = muxClient();
+  if (!mux || uploadId.startsWith("dev-")) return null;
+  const started = Date.now();
+  while (Date.now() - started < 25000) {
+    const upload = await mux.video.uploads.retrieve(uploadId);
+    if (upload.status === "errored" || upload.status === "cancelled" || upload.status === "timed_out") {
+      throw new Error(upload.error?.message || "Le fichier n'a pas pu être préparé");
+    }
+    if (upload.asset_id) {
+      const asset = await mux.video.assets.retrieve(upload.asset_id);
+      const playbackId = asset.playback_ids?.[0]?.id ?? null;
+      if (playbackId || asset.status === "ready" || asset.status === "errored") {
+        if (asset.status === "errored") throw new Error(asset.errors?.messages?.[0] || "Le fichier n'a pas pu être préparé");
+        return {
+          assetId: asset.id,
+          playbackId,
+          durationSeconds: Math.round(asset.duration || 0),
+        };
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return null;
 }
 
 export function playbackUrl(playbackId: string | null) {
@@ -65,12 +91,19 @@ export function playbackUrl(playbackId: string | null) {
   return `https://stream.mux.com/${playbackId}.m3u8`;
 }
 
+export function muxPlaybackId(value: string | null) {
+  if (!value || value.startsWith("http")) return null;
+  return value;
+}
+
 export async function signedPlaybackToken(playbackId: string) {
   const key = process.env.MUX_SIGNING_KEY;
   const keyId = process.env.MUX_SIGNING_KEY_ID;
   if (!key || !keyId || playbackId.startsWith("http")) return null;
   const mux = muxClient();
   if (!mux) return null;
+  const playback = await mux.video.playbackIds.retrieve(playbackId).catch(() => null);
+  if (!playback || playback.policy !== "signed") return null;
   return mux.jwt.signPlaybackId(playbackId, {
     keyId,
     keySecret: key,

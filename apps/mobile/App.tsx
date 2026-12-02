@@ -23,7 +23,7 @@ import {
 import { accessLabel, api, explain, money, type Concert, type Plan, type Playback, type Title, type Viewer } from "./src/api";
 import { listDownloads, saveDownload, type SavedDownload } from "./src/downloads";
 import { firebaseAuth, firebaseReady, signInWithEmail, signOutFirebase, signUpWithEmail } from "./firebase";
-import { Player } from "./src/Player";
+import { LocalPlayer, Player, muxPlaybackId } from "./src/Player";
 import { buyStoreProduct } from "./src/purchases";
 import { colors, styles } from "./src/theme";
 import { Intro, Splash, introCount, welcome } from "./src/welcome";
@@ -651,6 +651,8 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
     }
   }
 
+  const streamId = playback ? muxPlaybackId(playback) : null;
+
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.header}>
@@ -666,7 +668,11 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
           <Text style={styles.title}>{title.name}</Text>
           <Text style={styles.lede}>{title.artistName} · {title.genre}{title.country ? ` · ${title.country}` : ""}</Text>
           {title.description ? <Text style={styles.muted}>{title.description}</Text> : null}
-          {playback?.hlsUrl ? <Player uri={playback.hlsUrl} /> : null}
+          {streamId ? (
+            <Player playbackId={streamId} playbackToken={playback?.token} title={title.name} />
+          ) : playback?.hlsUrl ? (
+            <LocalPlayer uri={playback.hlsUrl} />
+          ) : null}
           <BusyButton label="Bande-annonce" pendingLabel="Bande-annonce…" busy={busy === "trailer"} disabled={busy !== null} variant="ghost" onPress={() => play("trailer")} />
           <BusyButton label="Écouter" pendingLabel="Lecture…" busy={busy === "full"} disabled={busy !== null} onPress={() => play("full")} />
           <BusyButton label="Partager" pendingLabel="Partage…" busy={false} disabled={busy !== null} variant="ghost" onPress={() => shareTitle(title)} />
@@ -807,7 +813,7 @@ function Account({ token, onSignOut }: { token: string; onSignOut: () => void })
             <Text style={styles.muted}>Disponible jusqu'au {new Date(item.expiresAt).toLocaleString("fr-FR")}</Text>
           </Pressable>
         ))}
-        {playing ? <Player uri={playing} /> : null}
+        {playing ? <LocalPlayer uri={playing} /> : null}
         <Pressable style={styles.ghost} onPress={onSignOut}>
           <Text style={styles.ghostText}>Sortir</Text>
         </Pressable>
