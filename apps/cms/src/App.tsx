@@ -24,6 +24,7 @@ export function App() {
   const [concerts, setConcerts] = useState<ConcertDraft[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [upload, setUpload] = useState<{ kind: "trailer" | "full"; percent: number } | null>(null);
   const [page, setPage] = useState(currentPage);
   const devSignIn = useRef(false);
 
@@ -239,17 +240,21 @@ export function App() {
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Dépôt impossible");
     } finally {
+      setUpload(null);
       setBusy(null);
     }
   }
 
   async function uploadKind(titleId: string, kind: "trailer" | "full", file: File | null) {
     if (!file || !file.size) return;
+    setUpload({ kind, percent: 0 });
     const upload = await api<{ uploadId?: string; uploadUrl: string | null }>(`/api/studio/titles/${titleId}/uploads`, {
       method: "POST",
       body: JSON.stringify({ kind }),
     });
-    if (upload.uploadUrl) await fetch(upload.uploadUrl, { method: "PUT", body: file });
+    if (upload.uploadUrl) {
+      await putFile(upload.uploadUrl, file, (percent) => setUpload({ kind, percent }));
+    }
     if (!upload.uploadId || upload.uploadId.startsWith("dev-")) return;
     try {
       await api(`/api/studio/titles/${titleId}/uploads/${encodeURIComponent(upload.uploadId)}/complete`, {
@@ -534,7 +539,8 @@ export function App() {
           </label>
           <label>Bande-annonce<input name="trailer" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
           <label>Contenu complet<input name="full" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
-          <BusyButton active={busy === "title"} locked={busy !== null} label="Soumettre" pendingLabel="Dépôt…" />
+          {upload && <UploadProgress kind={upload.kind} percent={upload.percent} />}
+          <BusyButton active={busy === "title"} locked={busy !== null} label="Soumettre" pendingLabel={upload ? `${uploadLabel(upload.kind)} ${upload.percent} %` : "Dépôt…"} />
         </form>
       </Page>
     );
@@ -621,6 +627,44 @@ export function App() {
 function currentPage() {
   const hash = location.hash.replace(/^#/, "");
   return hash.startsWith("/") ? hash : "/";
+}
+
+function uploadLabel(kind: "trailer" | "full") {
+  return kind === "trailer" ? "Bande-annonce" : "Contenu complet";
+}
+
+function putFile(url: string, file: File, onProgress: (percent: number) => void) {
+  return new Promise<void>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("PUT", url);
+    request.upload.onprogress = (event) => {
+      if (!event.lengthComputable || event.total <= 0) return;
+      onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+    };
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300) {
+        onProgress(100);
+        resolve();
+      } else {
+        reject(new Error("Le fichier n'a pas pu être envoyé"));
+      }
+    };
+    request.onerror = () => reject(new Error("Le fichier n'a pas pu être envoyé"));
+    request.send(file);
+  });
+}
+
+function UploadProgress({ kind, percent }: { kind: "trailer" | "full"; percent: number }) {
+  const label = uploadLabel(kind);
+  return (
+    <div className="upload-progress">
+      <div>
+        <span>{label}</span>
+        <strong>{percent} %</strong>
+      </div>
+      <progress max={100} value={percent} aria-label={`${label} ${percent} %`} />
+    </div>
+  );
 }
 
 function BusyButton({
