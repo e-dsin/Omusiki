@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { LegalLinks } from "./legal";
 
 const genres = [
@@ -29,7 +30,13 @@ const steps = [
   },
 ];
 
-export function Landing() {
+export function Landing({ notice = "" }: { notice?: string }) {
+  const [stored] = useState(() => {
+    const value = sessionStorage.getItem("omusiki_session_notice") || "";
+    if (value) sessionStorage.removeItem("omusiki_session_notice");
+    return value;
+  });
+  const text = notice || stored;
   return (
     <div className="landing">
       <header className="landing-bar">
@@ -45,6 +52,7 @@ export function Landing() {
         </div>
       </header>
       <main>
+        {text ? <p className="banner">{text}</p> : null}
         <section className="landing-hero">
           <div className="landing-rail landing-hero-grid">
             <div className="landing-copy">

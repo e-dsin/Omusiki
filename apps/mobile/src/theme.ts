@@ -99,4 +99,13 @@ export const styles = StyleSheet.create({
   tabOn: { color: colors.goldSoft, fontWeight: "700", fontSize: 13 },
   tabOff: { color: colors.muted, fontSize: 13 },
   player: { height: 220, backgroundColor: "#000", borderRadius: 12, overflow: "hidden" },
+  ad: {
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 14,
+    padding: 14,
+    gap: 8,
+  },
+  adImage: { width: "100%", height: 140, borderRadius: 10, backgroundColor: colors.bg },
 });

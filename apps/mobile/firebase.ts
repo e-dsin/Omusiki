@@ -26,15 +26,56 @@ export function firebaseAuth(): Auth {
   }
 }
 
+let claiming = false;
+
+export function sessionClaimInProgress() {
+  return claiming;
+}
+
+async function claimSession(user: FirebaseAuth.User) {
+  const token = await user.getIdToken();
+  const base = process.env.EXPO_PUBLIC_API_URL || "http://localhost:3001";
+  const response = await fetch(`${base}/api/auth/session`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  });
+  if (!response.ok) throw new Error("Connexion impossible");
+  return user.getIdToken();
+}
+
 export async function signInWithEmail(email: string, password: string) {
-  const result = await FirebaseAuth.signInWithEmailAndPassword(firebaseAuth(), email, password);
-  return result.user.getIdToken();
+  claiming = true;
+  try {
+    const result = await FirebaseAuth.signInWithEmailAndPassword(firebaseAuth(), email, password);
+    return await claimSession(result.user);
+  } finally {
+    claiming = false;
+  }
 }
 
 export async function signUpWithEmail(email: string, password: string, name: string) {
-  const result = await FirebaseAuth.createUserWithEmailAndPassword(firebaseAuth(), email, password);
-  if (name) await FirebaseAuth.updateProfile(result.user, { displayName: name });
-  return result.user.getIdToken();
+  claiming = true;
+  try {
+    const result = await FirebaseAuth.createUserWithEmailAndPassword(firebaseAuth(), email, password);
+    if (name) await FirebaseAuth.updateProfile(result.user, { displayName: name });
+    return await claimSession(result.user);
+  } finally {
+    claiming = false;
+  }
+}
+
+export function beginSessionClaim() {
+  claiming = true;
+}
+
+export function endSessionClaim() {
+  claiming = false;
+}
+
+export async function claimSignedInUser() {
+  const user = firebaseAuth().currentUser;
+  if (!user) throw new Error("Connexion impossible");
+  return claimSession(user);
 }
 
 export function signOutFirebase() {

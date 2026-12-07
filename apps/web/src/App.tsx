@@ -8,6 +8,7 @@ import {
   firebaseAuth,
   firebaseReady,
   remember,
+  sessionClaimInProgress,
   signInWithApple,
   signInWithEmail,
   signInWithGoogle,
@@ -20,13 +21,19 @@ export function App() {
   const path = window.location.pathname;
   const creating = path === "/inscription";
   const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState("");
   const [accepted, setAccepted] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
 
   useEffect(() => {
     if (!firebaseReady) return;
-    return onAuthStateChanged(firebaseAuth(), async (user) => {
-      setToken(user ? await remember(user) : null);
+    return onAuthStateChanged(firebaseAuth(), (user) => {
+      if (sessionClaimInProgress()) return;
+      if (!user) {
+        setToken(null);
+        return;
+      }
+      void remember(user).then(setToken).catch(() => setToken(null));
     });
   }, []);
 
@@ -93,11 +100,22 @@ export function App() {
     });
   }
 
+  useEffect(() => {
+    const onReplaced = () => {
+      const text = "Ce compte est ouvert sur un autre appareil.";
+      sessionStorage.setItem("omusiki_session_notice", text);
+      setNotice(text);
+      leave();
+    };
+    window.addEventListener("omusiki-session-replaced", onReplaced);
+    return () => window.removeEventListener("omusiki-session-replaced", onReplaced);
+  }, []);
+
   const page = legalPage(path);
   if (page) return page;
 
   const signingIn = path === "/connexion" || path === "/inscription";
-  if (!token && !signingIn) return <Landing />;
+  if (!token && !signingIn) return <Landing notice={notice} />;
 
   if (!token) {
     return (

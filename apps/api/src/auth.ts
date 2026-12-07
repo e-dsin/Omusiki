@@ -41,11 +41,16 @@ export function signDevToken(input: {
   email: string;
   name: string;
   role: Role;
+  sessionStamp: number;
 }) {
   return jwt.sign({ ...input, sub: input.providerUserId }, devSecret(), {
     expiresIn: "7d",
     issuer: "omusiki-dev",
   });
+}
+
+export function sameSession(stored: number | null, presented: number | null) {
+  return stored !== null && presented !== null && stored === presented;
 }
 
 async function identityFromToken(token: string) {
@@ -60,6 +65,8 @@ async function identityFromToken(token: string) {
         name: decoded.name || decoded.email || "Abonné",
         role,
         syncRole: Boolean(role),
+        sessionStamp: typeof decoded.auth_time === "number" ? decoded.auth_time : null,
+        firebase: true,
       };
     } catch {
       if (process.env.ALLOW_DEV_AUTH !== "true") throw new Error("Invalid session");
@@ -74,9 +81,19 @@ async function identityFromToken(token: string) {
       name: String(payload.name),
       role: asRole(payload.role),
       syncRole: false,
+      sessionStamp: typeof payload.sessionStamp === "number" ? payload.sessionStamp : null,
+      firebase: false,
     };
   }
   throw new Error("Invalid session");
+}
+
+export async function openSingleSession(token: string) {
+  const identity = await identityFromToken(token);
+  if (!identity.firebase || identity.sessionStamp === null) throw new Error("Invalid session");
+  const user = await upsertViewer(identity);
+  await prisma.user.update({ where: { id: user.id }, data: { sessionStamp: identity.sessionStamp } });
+  return user;
 }
 
 export async function requireViewer(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -86,6 +103,9 @@ export async function requireViewer(req: AuthedRequest, res: Response, next: Nex
     if (!token) return res.status(401).json({ message: "Sign in required" });
     const identity = await identityFromToken(token);
     const user = await upsertViewer(identity);
+    if (!sameSession(user.sessionStamp, identity.sessionStamp)) {
+      return res.status(401).json({ message: "Ce compte est ouvert sur un autre appareil.", code: "session_replaced" });
+    }
     req.viewer = {
       id: user.id,
       providerUserId: user.providerUserId,
@@ -116,7 +136,7 @@ export async function optionalViewer(req: AuthedRequest, _res: Response, next: N
   try {
     const identity = await identityFromToken(token);
     const user = await prisma.user.findUnique({ where: { providerUserId: identity.providerUserId } });
-    if (user) {
+    if (user && sameSession(user.sessionStamp, identity.sessionStamp)) {
       req.viewer = {
         id: user.id,
         providerUserId: user.providerUserId,

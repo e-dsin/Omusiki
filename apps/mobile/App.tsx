@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { GoogleAuthProvider, OAuthProvider, onAuthStateChanged, signInWithCredential } from "firebase/auth";
 import {
   ActivityIndicator,
+  Image,
   BackHandler,
   FlatList,
   KeyboardAvoidingView,
@@ -20,9 +21,9 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { accessLabel, api, explain, money, type Concert, type Plan, type Playback, type Title, type Viewer } from "./src/api";
-import { listDownloads, saveDownload, type SavedDownload } from "./src/downloads";
-import { firebaseAuth, firebaseReady, signInWithEmail, signOutFirebase, signUpWithEmail } from "./firebase";
+import { accessLabel, api, explain, money, onSessionReplaced, type Ad, type Concert, type Plan, type Playback, type Title, type Viewer } from "./src/api";
+import { clearDownloads, listDownloads, saveDownload, type SavedDownload } from "./src/downloads";
+import { beginSessionClaim, claimSignedInUser, endSessionClaim, firebaseAuth, firebaseReady, sessionClaimInProgress, signInWithEmail, signOutFirebase, signUpWithEmail } from "./firebase";
 import { LocalPlayer, Player, muxPlaybackId } from "./src/Player";
 import { buyStoreProduct } from "./src/purchases";
 import { colors, styles } from "./src/theme";
@@ -45,6 +46,7 @@ export function App() {
   const [introSeen, setIntroSeen] = useState(true);
   const [introIndex, setIntroIndex] = useState(0);
   const [token, setToken] = useState<string | null>(null);
+  const [replaced, setReplaced] = useState("");
   const [tab, setTab] = useState<Tab>("catalog");
   const [openId, setOpenId] = useState<string | null>(null);
   const opened = useRef(false);
@@ -75,11 +77,19 @@ export function App() {
         active = false;
       };
     }
-    const unsubscribe = onAuthStateChanged(firebaseAuth(), async (user) => {
-      const session = user ? await user.getIdToken() : null;
-      if (!active) return;
-      setToken(session);
-      open(session);
+    const unsubscribe = onAuthStateChanged(firebaseAuth(), (user) => {
+      if (sessionClaimInProgress()) return;
+      if (!user) {
+        if (!active) return;
+        setToken(null);
+        open(null);
+        return;
+      }
+      void user.getIdToken().then((session) => {
+        if (!active) return;
+        setToken(session);
+        open(session);
+      });
     });
     return () => {
       active = false;
@@ -200,6 +210,13 @@ export function App() {
     setToken(value);
   }
 
+  useEffect(() => {
+    onSessionReplaced(() => {
+      setReplaced("Ce compte est ouvert sur un autre appareil.");
+      void signOut();
+    });
+  }, []);
+
   async function signOut() {
     if (firebaseReady) await signOutFirebase().catch(() => undefined);
     await AsyncStorage.removeItem(tokenKey);
@@ -213,7 +230,7 @@ export function App() {
   if (!token && !introSeen) return <Intro index={introIndex} onBack={retreatIntro} onNext={advanceIntro} onDone={finishIntro} />;
 
   if (!token) {
-    return firebaseReady ? <FirebaseGate onToken={acceptToken} /> : <DevGate onToken={acceptToken} />;
+    return firebaseReady ? <FirebaseGate notice={replaced} onToken={acceptToken} /> : <DevGate notice={replaced} onToken={acceptToken} />;
   }
 
   return (
@@ -247,10 +264,10 @@ export function App() {
   );
 }
 
-function DevGate({ onToken }: { onToken: (token: string) => void }) {
+function DevGate({ notice = "", onToken }: { notice?: string; onToken: (token: string) => void }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(notice);
   const [busy, setBusy] = useState(false);
 
   async function submit() {
@@ -279,12 +296,12 @@ function DevGate({ onToken }: { onToken: (token: string) => void }) {
   );
 }
 
-function FirebaseGate({ onToken }: { onToken: (token: string) => void }) {
+function FirebaseGate({ notice = "", onToken }: { notice?: string; onToken: (token: string) => void }) {
   const [creating, setCreating] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(notice);
   const [busy, setBusy] = useState<string | null>(null);
   const webClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || "000000000000-placeholder.apps.googleusercontent.com";
   const googleConfigured = Boolean(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID);
@@ -302,14 +319,17 @@ function FirebaseGate({ onToken }: { onToken: (token: string) => void }) {
     if (!idToken) return;
     let active = true;
     setBusy("google");
+    beginSessionClaim();
     signInWithCredential(firebaseAuth(), GoogleAuthProvider.credential(idToken))
-      .then(async (result) => {
-        if (active) onToken(await result.user.getIdToken());
+      .then(async () => {
+        const token = await claimSignedInUser();
+        if (active) onToken(token);
       })
       .catch((error: Error) => {
         if (active) setMessage(error.message);
       })
       .finally(() => {
+        endSessionClaim();
         if (active) setBusy(null);
       });
     return () => {
@@ -352,11 +372,16 @@ function FirebaseGate({ onToken }: { onToken: (token: string) => void }) {
     });
     if (!result.identityToken) return;
     const provider = new OAuthProvider("apple.com");
-    const credential = await signInWithCredential(
-      firebaseAuth(),
-      provider.credential({ idToken: result.identityToken }),
-    );
-    onToken(await credential.user.getIdToken());
+    beginSessionClaim();
+    try {
+      await signInWithCredential(
+        firebaseAuth(),
+        provider.credential({ idToken: result.identityToken }),
+      );
+      onToken(await claimSignedInUser());
+    } finally {
+      endSessionClaim();
+    }
   }
 
   return (
@@ -498,6 +523,36 @@ function BusyButton({
   );
 }
 
+function AdSpace({ token }: { token: string }) {
+  const [ads, setAds] = useState<Ad[]>([]);
+
+  useEffect(() => {
+    api<Ad[]>("/api/ads", token).then(setAds).catch(() => setAds([]));
+  }, [token]);
+
+  if (ads.length === 0) return null;
+  return (
+    <View style={{ gap: 10 }}>
+      {ads.map((ad) => (
+        <Pressable
+          key={ad.id}
+          style={styles.ad}
+          disabled={!ad.linkUrl}
+          accessibilityRole={ad.linkUrl ? "link" : "text"}
+          onPress={() => {
+            if (ad.linkUrl) Linking.openURL(ad.linkUrl).catch(() => undefined);
+          }}
+        >
+          <Text style={styles.eyebrow}>Publicité</Text>
+          {ad.imageUrl ? <Image source={{ uri: ad.imageUrl }} style={styles.adImage} accessibilityIgnoresInvertColors /> : null}
+          <Text style={styles.cardTitle}>{ad.name}</Text>
+          <Text style={styles.muted}>{ad.message}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => void }) {
   const [titles, setTitles] = useState<Title[]>([]);
   const [concerts, setConcerts] = useState<Concert[]>([]);
@@ -551,6 +606,7 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
             <Text style={styles.brand}>Ô musiki</Text>
           </View>
           <Text style={styles.lede}>Les bandes-annonces sont ouvertes. Le titre complet suit votre accès.</Text>
+          <AdSpace token={token} />
           {message ? <Text style={styles.notice}>{message}</Text> : null}
           <Field label="Recherche" value={query} onChangeText={setQuery} placeholder="Titre, artiste, genre" editable={!busy} />
           <BusyButton label="Rechercher" pendingLabel="Recherche…" busy={busy === "search"} disabled={busy !== null} onPress={search} />
@@ -590,11 +646,13 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
 function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack: () => void }) {
   const [title, setTitle] = useState<Title | null>(null);
   const [playback, setPlayback] = useState<Playback | null>(null);
+  const [subscribed, setSubscribed] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
     api<Title>(`/api/titles/${id}`, token).then(setTitle).catch((error) => setMessage(explain(error)));
+    api<Viewer>("/api/me", token).then((me) => setSubscribed(Boolean(me.subscription))).catch(() => setSubscribed(false));
   }, [id, token]);
 
   async function play(kind: "trailer" | "full") {
@@ -641,7 +699,7 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
     if (!title || busy) return;
     setBusy("download");
     try {
-      const grant = await api<{ url: string; expiresAt: string }>(`/api/titles/${id}/download`, token);
+      const grant = await api<{ url: string; expiresAt: string | null }>(`/api/titles/${id}/download`, token);
       await saveDownload(grant.url, title, grant.expiresAt);
       setMessage("Titre enregistré sur l'appareil jusqu'à l'expiration de l'accès.");
     } catch (error) {
@@ -668,6 +726,7 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
           <Text style={styles.title}>{title.name}</Text>
           <Text style={styles.lede}>{title.artistName} · {title.genre}{title.country ? ` · ${title.country}` : ""}</Text>
           {title.description ? <Text style={styles.muted}>{title.description}</Text> : null}
+          <AdSpace token={token} />
           {streamId ? (
             <Player playbackId={streamId} playbackToken={playback?.token} title={title.name} />
           ) : playback?.hlsUrl ? (
@@ -686,7 +745,9 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
               onPress={buy}
             />
           )}
-          <BusyButton label="Télécharger hors ligne" pendingLabel="Téléchargement…" busy={busy === "download"} disabled={busy !== null} variant="ghost" onPress={download} />
+          {Platform.OS !== "web" && subscribed && (
+            <BusyButton label="Télécharger hors ligne" pendingLabel="Téléchargement…" busy={busy === "download"} disabled={busy !== null} variant="ghost" onPress={download} />
+          )}
         </View>
       )}
       </ScrollView>
@@ -769,16 +830,34 @@ function Account({ token, onSignOut }: { token: string; onSignOut: () => void })
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [name, setName] = useState("");
   const [downloads, setDownloads] = useState<SavedDownload[]>([]);
+  const [offlineLibrary, setOfflineLibrary] = useState(false);
   const [playing, setPlaying] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    api<Viewer>("/api/me", token).then((me) => {
+    let cancel = false;
+    api<Viewer>("/api/me", token).then(async (me) => {
+      if (cancel) return;
       setViewer(me);
       setName(me.name);
-    }).catch((error) => setMessage(explain(error)));
-    listDownloads().then(setDownloads).catch(() => undefined);
+      if (!me.subscription || Platform.OS === "web") {
+        setOfflineLibrary(false);
+        await clearDownloads();
+        setDownloads([]);
+        setPlaying(null);
+        return;
+      }
+      setOfflineLibrary(false);
+      setDownloads(await listDownloads());
+    }).catch(async () => {
+      if (cancel || Platform.OS === "web") return;
+      setOfflineLibrary(true);
+      setDownloads(await listDownloads());
+    });
+    return () => {
+      cancel = true;
+    };
   }, [token]);
 
   async function save() {
@@ -805,15 +884,28 @@ function Account({ token, onSignOut }: { token: string; onSignOut: () => void })
         {message ? <Text style={styles.notice}>{message}</Text> : null}
         <Field label="Nom" value={name} onChangeText={setName} editable={!busy} />
         <BusyButton label="Enregistrer" pendingLabel="Enregistrement…" busy={busy} onPress={save} />
-        <Text style={styles.cardTitle}>Hors ligne</Text>
-        {downloads.length === 0 && <Text style={styles.muted}>Aucun titre enregistré sur cet appareil.</Text>}
-        {downloads.map((item) => (
-          <Pressable key={item.titleId} style={styles.card} onPress={() => setPlaying(item.uri)}>
-            <Text style={styles.cardTitle}>{item.name}</Text>
-            <Text style={styles.muted}>Disponible jusqu'au {new Date(item.expiresAt).toLocaleString("fr-FR")}</Text>
-          </Pressable>
-        ))}
-        {playing ? <LocalPlayer uri={playing} /> : null}
+        {Platform.OS !== "web" && (viewer?.subscription || offlineLibrary) && (
+          <>
+            <Text style={styles.cardTitle}>Hors ligne</Text>
+            {downloads.length === 0 && <Text style={styles.muted}>Aucun titre enregistré sur cet appareil.</Text>}
+            {downloads.map((item) => (
+              <Pressable
+                key={item.titleId}
+                style={styles.card}
+                onPress={() => {
+                  if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) return;
+                  setPlaying(item.uri);
+                }}
+              >
+                <Text style={styles.cardTitle}>{item.name}</Text>
+                <Text style={styles.muted}>
+                  {item.expiresAt ? `Disponible jusqu'au ${new Date(item.expiresAt).toLocaleString("fr-FR")}` : "Disponible avec l'abonnement en cours"}
+                </Text>
+              </Pressable>
+            ))}
+            {playing ? <LocalPlayer uri={playing} /> : null}
+          </>
+        )}
         <Pressable style={styles.ghost} onPress={onSignOut}>
           <Text style={styles.ghostText}>Sortir</Text>
         </Pressable>

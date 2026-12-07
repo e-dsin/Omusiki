@@ -5,11 +5,12 @@ import {
   firebaseAuth,
   firebaseReady,
   remember,
+  sessionClaimInProgress,
   signInWithEmail,
   signOutFirebase,
   sendPasswordReset,
 } from "./firebase";
-import { accessLabel, api, roleLabel, statusLabel, type ArtistAccount, type ConcertDraft, type RevenueSetting, type Tier, type Title, type Viewer, type WalletView } from "./api";
+import { accessLabel, api, roleLabel, statusLabel, type Ad, type ArtistAccount, type ConcertDraft, type RevenueSetting, type Tier, type Title, type Viewer, type WalletView } from "./api";
 
 export function App() {
   const [token, setToken] = useState(firebaseReady ? null : localStorage.getItem("omusiki_cms_token"));
@@ -22,6 +23,7 @@ export function App() {
   const [revenue, setRevenue] = useState<RevenueSetting | null>(null);
   const [wallet, setWallet] = useState<WalletView | null>(null);
   const [concerts, setConcerts] = useState<ConcertDraft[]>([]);
+  const [ads, setAds] = useState<Ad[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [upload, setUpload] = useState<{ kind: "trailer" | "full"; percent: number } | null>(null);
@@ -40,15 +42,17 @@ export function App() {
       setRevenue(null);
       setWallet(null);
       setConcerts([]);
+      setAds([]);
       return;
     }
-    const [studio, priceTiers, roster, setting, artistWallet, artistConcerts] = await Promise.all([
+    const [studio, priceTiers, roster, setting, artistWallet, artistConcerts, publishedAds] = await Promise.all([
       api<Title[]>("/api/studio/titles"),
       api<Tier[]>("/api/price-tiers"),
       me.role === "ADMIN" ? api<ArtistAccount[]>("/api/admin/artists") : Promise.resolve([]),
       me.role === "ADMIN" ? api<RevenueSetting>("/api/admin/revenue").catch(() => null) : Promise.resolve(null),
       me.role === "ARTIST" ? api<WalletView>("/api/studio/wallet").catch(() => null) : Promise.resolve(null),
       me.role === "ARTIST" ? api<ConcertDraft[]>("/api/studio/concerts").catch(() => []) : Promise.resolve([]),
+      me.role === "ADMIN" ? api<Ad[]>("/api/admin/ads") : Promise.resolve([]),
     ]);
     setTitles(studio);
     setTiers(priceTiers);
@@ -56,19 +60,33 @@ export function App() {
     setRevenue(setting);
     setWallet(artistWallet);
     setConcerts(artistConcerts);
+    setAds(publishedAds);
   }
 
   useEffect(() => {
     if (!firebaseReady) return;
-    return onAuthStateChanged(firebaseAuth(), async (user) => {
-      if (user) setToken(await remember(user));
-      else setToken(localStorage.getItem("omusiki_cms_token"));
+    return onAuthStateChanged(firebaseAuth(), (user) => {
+      if (sessionClaimInProgress()) return;
+      if (!user) {
+        setToken(localStorage.getItem("omusiki_cms_token"));
+        return;
+      }
+      void remember(user).then(setToken).catch(() => setToken(null));
     });
   }, []);
 
   useEffect(() => {
     if (token) refresh().catch((error) => setMessage(error.message));
   }, [token]);
+
+  useEffect(() => {
+    const onReplaced = () => {
+      setMessage("Ce compte est ouvert sur un autre appareil.");
+      signOutFirebase().finally(() => setToken(null));
+    };
+    window.addEventListener("omusiki-session-replaced", onReplaced);
+    return () => window.removeEventListener("omusiki-session-replaced", onReplaced);
+  }, []);
 
   useEffect(() => {
     const onHash = () => setPage(currentPage());
@@ -79,7 +97,7 @@ export function App() {
   useEffect(() => {
     if (!viewer) return;
     const allowed = viewer.role === "ADMIN"
-      ? ["/", "/titles", "/artists", "/prices", "/revenue"]
+      ? ["/", "/titles", "/artists", "/prices", "/revenue", "/ads"]
       : viewer.role === "ARTIST"
         ? ["/", "/titles", "/deposit", "/concerts", "/wallet", "/account"]
         : ["/"];
@@ -282,6 +300,63 @@ export function App() {
     }
   }
 
+  async function createAd(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy("ad");
+    setMessage("");
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    try {
+      await api("/api/admin/ads", {
+        method: "POST",
+        body: JSON.stringify({
+          name: form.get("name"),
+          message: form.get("message"),
+          linkUrl: form.get("linkUrl"),
+          imageUrl: form.get("imageUrl"),
+        }),
+      });
+      setMessage("Publicité publiée");
+      formElement.reset();
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Publication impossible");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleAd(ad: Ad) {
+    if (busy) return;
+    setBusy(`ad:${ad.id}`);
+    setMessage("");
+    try {
+      await api(`/api/admin/ads/${ad.id}`, { method: "PATCH", body: JSON.stringify({ active: !ad.active }) });
+      setMessage(ad.active ? "Publicité masquée" : "Publicité publiée");
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Mise à jour impossible");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteAd(id: string) {
+    if (busy) return;
+    setBusy(`ad-delete:${id}`);
+    setMessage("");
+    try {
+      await api(`/api/admin/ads/${id}`, { method: "DELETE" });
+      setMessage("Publicité retirée");
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Retrait impossible");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function decide(id: string, status: "APPROVED" | "REFUSED") {
     if (busy) return;
     setBusy(`decide:${id}:${status}`);
@@ -418,6 +493,7 @@ export function App() {
         ["/titles", "Titres"],
         ["/artists", "Artistes"],
         ["/prices", "Paliers"],
+        ["/ads", "Publicités"],
         ["/revenue", "Revenus"],
       ]
     : artist
@@ -466,6 +542,19 @@ export function App() {
           <BusyButton active={busy === "tier"} locked={busy !== null} label="Créer le palier" pendingLabel="Création…" />
         </form>
         <TierTable tiers={tiers} />
+      </Page>
+    );
+  } else if (page === "/ads" && admin) {
+    content = (
+      <Page title="Publicités" lede="Ces annonces s'affichent dans l'application mobile tant que l'auditeur n'a pas d'abonnement actif.">
+        <form className="panel form" onSubmit={createAd} aria-busy={busy === "ad"}>
+          <label>Nom<input name="name" placeholder="Nom du partenaire" required disabled={busy !== null} /></label>
+          <label>Texte<textarea name="message" placeholder="Le message affiché dans l'application" required disabled={busy !== null} /></label>
+          <label>Lien<input name="linkUrl" placeholder="https://..." disabled={busy !== null} /></label>
+          <label>Image<input name="imageUrl" placeholder="https://.../visuel.jpg" disabled={busy !== null} /></label>
+          <BusyButton active={busy === "ad"} locked={busy !== null} label="Publier" pendingLabel="Publication…" />
+        </form>
+        <AdTable ads={ads} busy={busy} onToggle={toggleAd} onDelete={deleteAd} />
       </Page>
     );
   } else if (page === "/revenue" && admin && revenue) {
@@ -765,6 +854,32 @@ function TitleTable({ titles, admin, busy, onDecide, onRemove }: { titles: Title
                   )}
                 </td>
               )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AdTable({ ads, busy, onToggle, onDelete }: { ads: Ad[]; busy: string | null; onToggle: (ad: Ad) => void; onDelete: (id: string) => void }) {
+  if (ads.length === 0) return <p className="empty">Aucune publicité pour le moment.</p>;
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Nom</th><th>Texte</th><th>Statut</th><th></th></tr>
+        </thead>
+        <tbody>
+          {ads.map((ad) => (
+            <tr key={ad.id}>
+              <td>{ad.name}</td>
+              <td>{ad.message}</td>
+              <td><span className={`badge ${ad.active ? "approved" : "draft"}`}>{ad.active ? "Publiée" : "Masquée"}</span></td>
+              <td className="actions">
+                <BusyButton active={busy === `ad:${ad.id}`} locked={busy !== null} label={ad.active ? "Masquer" : "Publier"} pendingLabel="Mise à jour…" type="button" className="ghost" onClick={() => onToggle(ad)} />
+                <BusyButton active={busy === `ad-delete:${ad.id}`} locked={busy !== null} label="Retirer" pendingLabel="Retrait…" type="button" className="ghost" onClick={() => onDelete(ad.id)} />
+              </td>
             </tr>
           ))}
         </tbody>

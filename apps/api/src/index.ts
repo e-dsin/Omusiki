@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import cors from "cors";
 import express from "express";
 import {
@@ -18,7 +18,7 @@ import {
   viewerCanPlay,
 } from "@omusiki/db";
 import type { AccessMode, Role } from "@omusiki/types";
-import { firebaseAdminAuth, optionalViewer, requireRole, requireViewer, signDevToken, type AuthedRequest } from "./auth.js";
+import { firebaseAdminAuth, openSingleSession, optionalViewer, requireRole, requireViewer, signDevToken, type AuthedRequest } from "./auth.js";
 import { sendArtistInvite } from "./mail.js";
 import { cacheDel, cacheGet, cacheSet, createDirectUpload, muxPlaybackId, playbackUrl, resolveDirectUpload, signedPlaybackToken, stripeClient } from "./services.js";
 
@@ -27,6 +27,38 @@ app.use(cors());
 app.use(express.json());
 
 const titleInclude = { artist: { include: { user: true } }, priceTier: true } as const;
+
+function presentAd(ad: { id: string; name: string; message: string; linkUrl: string | null; imageUrl: string | null }) {
+  return {
+    id: ad.id,
+    name: ad.name,
+    message: ad.message,
+    linkUrl: ad.linkUrl,
+    imageUrl: ad.imageUrl,
+  };
+}
+
+function readAd(body: { name?: unknown; message?: unknown; linkUrl?: unknown; imageUrl?: unknown }, options?: { partial?: boolean }) {
+  const name = String(body.name || "").trim();
+  const message = String(body.message || "").trim();
+  if (!options?.partial || body.name !== undefined) {
+    if (!name || name.length > 80) return { error: "Le nom de la publicité est requis" };
+  }
+  if (!options?.partial || body.message !== undefined) {
+    if (!message || message.length > 280) return { error: "Le texte de la publicité est requis" };
+  }
+  const linkUrl = readHttpUrl(body.linkUrl);
+  const imageUrl = readHttpUrl(body.imageUrl);
+  if (linkUrl === false || imageUrl === false) return { error: "Le lien doit commencer par http:// ou https://" };
+  return { name, message, linkUrl, imageUrl };
+}
+
+function readHttpUrl(value: unknown) {
+  const text = String(value || "").trim();
+  if (!text) return null;
+  if (!/^https?:\/\//i.test(text)) return false;
+  return text;
+}
 
 function summarize(title: {
   id: string;
@@ -65,6 +97,18 @@ function summarize(title: {
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
 
+app.post("/api/auth/session", async (req, res) => {
+  const header = req.header("authorization");
+  const token = header?.startsWith("Bearer ") ? header.slice(7) : "";
+  if (!token) return res.status(401).json({ message: "Sign in required" });
+  try {
+    await openSingleSession(token);
+    res.json({ ok: true });
+  } catch {
+    res.status(401).json({ message: "Invalid session" });
+  }
+});
+
 app.post("/api/auth/dev-session", async (req, res) => {
   try {
     if (process.env.ALLOW_DEV_AUTH !== "true") {
@@ -81,13 +125,19 @@ app.post("/api/auth/dev-session", async (req, res) => {
       role,
       syncRole: true,
     });
+    const sessionStamp = randomInt(1, 2_147_483_647);
+    await prisma.user.update({ where: { id: user.id }, data: { sessionStamp } });
     const token = signDevToken({
       providerUserId: user.providerUserId,
       email: user.email,
       name: user.name,
       role: user.role,
+      sessionStamp,
     });
-    res.json({ token, viewer: user });
+    res.json({
+      token,
+      viewer: { id: user.id, email: user.email, name: user.name, role: user.role },
+    });
   } catch (error) {
     console.error(error);
     res.status(500).json({ message: "Connexion impossible" });
@@ -208,10 +258,12 @@ app.get("/api/titles/:id/playback", optionalViewer, async (req: AuthedRequest, r
 
 app.get("/api/titles/:id/download", requireViewer, async (req: AuthedRequest, res) => {
   const title = await prisma.title.findUnique({ where: { id: req.params.id } });
-  if (!title || title.deletedAt || !title.offlineFileUrl) return res.status(404).json({ message: "No offline file" });
-  const allowed = await viewerCanPlay(req.viewer!.id, title);
-  if (!allowed) return res.status(402).json({ message: "Subscription or title purchase required" });
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  if (!title || title.deletedAt || title.status !== "APPROVED" || !title.offlineFileUrl) {
+    return res.status(404).json({ message: "No offline file" });
+  }
+  const subscription = await activeSubscription(req.viewer!.id);
+  if (!subscription) return res.status(402).json({ message: "Active subscription required" });
+  const expiresAt = subscription.expiresAt?.toISOString() ?? null;
   await cacheSet(`download:${req.viewer!.id}:${title.id}`, title.offlineFileUrl, 15 * 60);
   res.json({ url: title.offlineFileUrl, expiresAt });
 });
@@ -348,6 +400,46 @@ app.post("/api/admin/titles/:id/deletion", requireViewer, requireRole("ADMIN"), 
     }).catch(() => undefined);
   }
   res.json({ ...summarize(title), description: title.description, deletedAt: title.deletedAt });
+});
+
+app.get("/api/ads", optionalViewer, async (req: AuthedRequest, res) => {
+  if (req.viewer && await activeSubscription(req.viewer.id)) return res.json([]);
+  const ads = await prisma.ad.findMany({ where: { active: true }, orderBy: { createdAt: "desc" } });
+  res.json(ads.map(presentAd));
+});
+
+app.get("/api/admin/ads", requireViewer, requireRole("ADMIN"), async (_req, res) => {
+  const ads = await prisma.ad.findMany({ orderBy: { createdAt: "desc" } });
+  res.json(ads.map((ad) => ({ ...presentAd(ad), active: ad.active })));
+});
+
+app.post("/api/admin/ads", requireViewer, requireRole("ADMIN"), async (req, res) => {
+  const draft = readAd(req.body);
+  if ("error" in draft) return res.status(400).json({ message: draft.error });
+  const ad = await prisma.ad.create({ data: draft });
+  res.status(201).json({ ...presentAd(ad), active: ad.active });
+});
+
+app.patch("/api/admin/ads/:id", requireViewer, requireRole("ADMIN"), async (req, res) => {
+  const existing = await prisma.ad.findUnique({ where: { id: req.params.id } });
+  if (!existing) return res.status(404).json({ message: "Not found" });
+  const draft = readAd({ ...existing, ...req.body }, { partial: true });
+  if ("error" in draft) return res.status(400).json({ message: draft.error });
+  const ad = await prisma.ad.update({
+    where: { id: existing.id },
+    data: {
+      ...draft,
+      active: typeof req.body.active === "boolean" ? req.body.active : existing.active,
+    },
+  });
+  res.json({ ...presentAd(ad), active: ad.active });
+});
+
+app.delete("/api/admin/ads/:id", requireViewer, requireRole("ADMIN"), async (req, res) => {
+  const existing = await prisma.ad.findUnique({ where: { id: req.params.id } });
+  if (!existing) return res.status(404).json({ message: "Not found" });
+  await prisma.ad.delete({ where: { id: existing.id } });
+  res.status(204).end();
 });
 
 app.get("/api/plans", async (_req, res) => {

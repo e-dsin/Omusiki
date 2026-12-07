@@ -24,6 +24,12 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers,
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.message || "Request failed");
+  if (!response.ok) {
+    if (body.code === "session_replaced") {
+      localStorage.removeItem("omusiki_token");
+      window.dispatchEvent(new Event("omusiki-session-replaced"));
+    }
+    throw new Error(body.message || "Request failed");
+  }
   return body as T;
 }
