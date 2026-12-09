@@ -14,7 +14,7 @@ const nav = [
   ["/compte", "Compte", "user"],
 ] as const;
 
-export function Studio({ onSignOut }: { onSignOut: () => void }) {
+export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; sessionReady: boolean }) {
   const path = window.location.pathname;
   const params = new URLSearchParams(window.location.search);
   const query = params.get("q")?.trim() || "";
@@ -34,7 +34,7 @@ export function Studio({ onSignOut }: { onSignOut: () => void }) {
   }, [shared]);
 
   useEffect(() => {
-    if (shared) return;
+    if (shared || !sessionReady) return;
     let cancel = false;
     api<Viewer & { subscription?: Subscription | null }>("/api/me").then((me) => {
       if (cancel) return;
@@ -61,7 +61,7 @@ export function Studio({ onSignOut }: { onSignOut: () => void }) {
     return () => {
       cancel = true;
     };
-  }, [path, query, shared]);
+  }, [path, query, shared, sessionReady]);
 
   function search(event: FormEvent) {
     event.preventDefault();

@@ -5,6 +5,7 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signInWithPopup,
   signOut,
   updateProfile,
@@ -96,6 +97,10 @@ export async function signInWithApple() {
   } finally {
     claiming = false;
   }
+}
+
+export async function sendPasswordReset(email: string) {
+  await sendPasswordResetEmail(firebaseAuth(), email);
 }
 
 export async function signOutFirebase() {
