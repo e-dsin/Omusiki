@@ -1,0 +1,156 @@
+name: Déployer dev
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: omusiki-dev-production
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: Identifier les composants
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.targets.outputs.backend }}
+      web: ${{ steps.targets.outputs.web }}
+      cms: ${{ steps.targets.outputs.cms }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Vérifier la branche
+        run: test "$GITHUB_REF" = refs/heads/dev
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Tester la sélection des composants
+        run: node --test scripts/detect-deploy-targets.test.mjs
+      - name: Rechercher la dernière exécution réussie
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=$(gh api --method GET "/repos/$REPOSITORY/actions/workflows/deploy-dev.yml/runs" -f branch=dev -f status=success -F per_page=1 --jq '.workflow_runs[0].head_sha // ""' 2>/dev/null) || previous=''
+          if [[ -n "$previous" && ! "$previous" =~ ^[a-f0-9]{40}$ ]]; then
+            echo 'Révision précédente invalide.' >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$previous" >> "$GITHUB_OUTPUT"
+      - name: Comparer les changements cumulés
+        id: targets
+        env:
+          DEPLOY_BASE_SHA: ${{ steps.baseline.outputs.sha }}
+        run: node scripts/detect-deploy-targets.mjs
+
+  checks:
+    name: Vérifier les règles d'accès
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - run: npm test
+
+  backend:
+    name: Déployer le backend sur le VPS
+    needs: [changes, checks]
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Transférer et déployer la version
+        shell: bash
+        env:
+          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$VPS_SSH_PRIVATE_KEY" && test -n "$VPS_KNOWN_HOSTS" || { echo 'Secrets SSH manquants.' >&2; exit 1; }
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]] || exit 1
+          release_id="${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$HOME/.ssh/omusiki_deploy_key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/omusiki_known_hosts"
+          chmod 600 "$HOME/.ssh/omusiki_deploy_key" "$HOME/.ssh/omusiki_known_hosts"
+          ssh_options=(-i "$HOME/.ssh/omusiki_deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/omusiki_known_hosts" -o ConnectTimeout=20)
+          git archive --format=tar HEAD package.json package-lock.json apps/api apps/functions apps/web/package.json apps/cms/package.json apps/mobile/package.json apps/legacy-web/package.json packages/db packages/types deploy/vps |
+            ssh "${ssh_options[@]}" ubuntu@13.50.225.251 "umask 077; mkdir -p \"\$HOME/omusiki-releases\"; mkdir -m 700 \"\$HOME/omusiki-releases/$release_id\"; tar -xf - -C \"\$HOME/omusiki-releases/$release_id\""
+          ssh "${ssh_options[@]}" ubuntu@13.50.225.251 "bash -s -- '$release_id'" < deploy/vps/deploy.sh
+      - name: Vérifier l'API publique
+        run: curl --fail --show-error --silent --retry 3 --retry-delay 5 --max-time 20 https://api.omusiki.com/health > /dev/null
+
+  web:
+    name: Déployer le site web Firebase
+    needs: [changes, checks, backend]
+    if: always() && needs.changes.result == 'success' && needs.checks.result == 'success' && needs.changes.outputs.web == 'true' && (needs.backend.result == 'success' || needs.backend.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VITE_FIREBASE_API_KEY: ${{ vars.FIREBASE_WEB_API_KEY }}
+      VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.FIREBASE_AUTH_DOMAIN }}
+      VITE_FIREBASE_PROJECT_ID: o-musiki-ca0ed
+      VITE_FIREBASE_APP_ID: ${{ vars.FIREBASE_WEB_APP_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --workspace=@omusiki/web --workspace=@omusiki/cms --include-workspace-root --no-audit --no-fund
+      - name: Configurer les identifiants Firebase
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$FIREBASE_SERVICE_ACCOUNT" || { echo 'Secret FIREBASE_SERVICE_ACCOUNT manquant.' >&2; exit 1; }
+          umask 077
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-credentials.json"
+          printf 'GOOGLE_APPLICATION_CREDENTIALS=%s\n' "$RUNNER_TEMP/firebase-credentials.json" >> "$GITHUB_ENV"
+      - name: Publier le site web
+        run: OMUSIKI_NODE="$(command -v node)" npx --yes firebase-tools@15.22.1 deploy --project o-musiki-ca0ed --only hosting:web --non-interactive
+      - run: curl --fail --show-error --silent --retry 3 --retry-delay 5 --max-time 20 https://o-musiki-ca0ed.web.app/ > /dev/null
+
+  cms:
+    name: Déployer le CMS Firebase
+    needs: [changes, checks, backend]
+    if: always() && needs.changes.result == 'success' && needs.checks.result == 'success' && needs.changes.outputs.cms == 'true' && (needs.backend.result == 'success' || needs.backend.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VITE_FIREBASE_API_KEY: ${{ vars.FIREBASE_WEB_API_KEY }}
+      VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.FIREBASE_AUTH_DOMAIN }}
+      VITE_FIREBASE_PROJECT_ID: o-musiki-ca0ed
+      VITE_FIREBASE_APP_ID: ${{ vars.FIREBASE_WEB_APP_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --workspace=@omusiki/web --workspace=@omusiki/cms --include-workspace-root --no-audit --no-fund
+      - name: Configurer les identifiants Firebase
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$FIREBASE_SERVICE_ACCOUNT" || { echo 'Secret FIREBASE_SERVICE_ACCOUNT manquant.' >&2; exit 1; }
+          umask 077
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-credentials.json"
+          printf 'GOOGLE_APPLICATION_CREDENTIALS=%s\n' "$RUNNER_TEMP/firebase-credentials.json" >> "$GITHUB_ENV"
+      - name: Publier le CMS
+        run: OMUSIKI_NODE="$(command -v node)" npx --yes firebase-tools@15.22.1 deploy --project o-musiki-ca0ed --only hosting:cms --non-interactive
+      - run: curl --fail --show-error --silent --retry 3 --retry-delay 5 --max-time 20 https://o-musiki-ca0ed-cms.web.app/ > /dev/null
