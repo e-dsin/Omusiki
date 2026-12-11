@@ -87,7 +87,7 @@ jobs:
           ssh_options=(-i "$HOME/.ssh/omusiki_deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/omusiki_known_hosts" -o ConnectTimeout=20)
           git archive --format=tar HEAD package.json package-lock.json apps/api apps/functions apps/web/package.json apps/cms/package.json apps/mobile/package.json apps/legacy-web/package.json packages/db packages/types deploy/vps |
             ssh "${ssh_options[@]}" ubuntu@13.50.225.251 "umask 077; mkdir -p \"\$HOME/omusiki-releases\"; mkdir -m 700 \"\$HOME/omusiki-releases/$release_id\"; tar -xf - -C \"\$HOME/omusiki-releases/$release_id\""
-          ssh "${ssh_options[@]}" ubuntu@13.50.225.251 "bash -s -- '$release_id'" < deploy/vps/deploy.sh
+          ssh "${ssh_options[@]}" ubuntu@13.50.225.251 "bash \"\$HOME/omusiki-releases/$release_id/deploy/vps/deploy.sh\" '$release_id'"
       - name: Vérifier l'API publique
         run: curl --fail --show-error --silent --retry 3 --retry-delay 5 --max-time 20 https://api.omusiki.com/health > /dev/null
 
