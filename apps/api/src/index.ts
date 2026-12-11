@@ -188,7 +188,7 @@ app.get("/api/titles", optionalViewer, async (_req, res) => {
   const cached = await cacheGet("titles:approved");
   if (cached) return res.json(JSON.parse(cached));
   const titles = await prisma.title.findMany({
-    where: { status: "APPROVED", deletedAt: null },
+    where: { status: "APPROVED", deletedAt: null, artist: { deletedAt: null } },
     include: titleInclude,
     orderBy: { createdAt: "desc" },
   });
@@ -199,7 +199,7 @@ app.get("/api/titles", optionalViewer, async (_req, res) => {
 
 app.get("/api/titles/:id", optionalViewer, async (req, res) => {
   const title = await prisma.title.findUnique({ where: { id: req.params.id }, include: titleInclude });
-  if (!title || title.deletedAt || title.status !== "APPROVED") return res.status(404).json({ message: "Not found" });
+  if (!title || title.deletedAt || title.artist.deletedAt || title.status !== "APPROVED") return res.status(404).json({ message: "Not found" });
   const stats = await playCount(title.id);
   res.json({ ...summarize(title), description: title.description, stats });
 });
@@ -221,7 +221,7 @@ app.get("/api/search", async (req, res) => {
     if (response.ok) {
       const data = (await response.json()) as { hits: Array<{ id: string }> };
       const ids = data.hits.map((hit) => hit.id);
-      const titles = await prisma.title.findMany({ where: { id: { in: ids }, deletedAt: null }, include: titleInclude });
+      const titles = await prisma.title.findMany({ where: { id: { in: ids }, deletedAt: null, artist: { deletedAt: null } }, include: titleInclude });
       return res.json(titles.map(summarize));
     }
   }
@@ -229,6 +229,7 @@ app.get("/api/search", async (req, res) => {
     where: {
       status: "APPROVED",
       deletedAt: null,
+      artist: { deletedAt: null },
       OR: [
         { name: { contains: q, mode: "insensitive" } },
         { genre: { contains: q, mode: "insensitive" } },
@@ -242,8 +243,8 @@ app.get("/api/search", async (req, res) => {
 
 app.get("/api/titles/:id/playback", optionalViewer, async (req: AuthedRequest, res) => {
   const kind = req.query.kind === "full" ? "full" : "trailer";
-  const title = await prisma.title.findUnique({ where: { id: req.params.id } });
-  if (!title || title.deletedAt || title.status !== "APPROVED") return res.status(404).json({ message: "Not found" });
+  const title = await prisma.title.findUnique({ where: { id: req.params.id }, include: { artist: true } });
+  if (!title || title.deletedAt || title.artist.deletedAt || title.status !== "APPROVED") return res.status(404).json({ message: "Not found" });
   if (kind === "trailer") {
     const playbackId = title.trailerPlaybackId;
     return res.json({ kind, playbackId: muxPlaybackId(playbackId), hlsUrl: playbackUrl(playbackId), token: null });
@@ -257,8 +258,8 @@ app.get("/api/titles/:id/playback", optionalViewer, async (req: AuthedRequest, r
 });
 
 app.get("/api/titles/:id/download", requireViewer, async (req: AuthedRequest, res) => {
-  const title = await prisma.title.findUnique({ where: { id: req.params.id } });
-  if (!title || title.deletedAt || title.status !== "APPROVED" || !title.offlineFileUrl) {
+  const title = await prisma.title.findUnique({ where: { id: req.params.id }, include: { artist: true } });
+  if (!title || title.deletedAt || title.artist.deletedAt || title.status !== "APPROVED" || !title.offlineFileUrl) {
     return res.status(404).json({ message: "No offline file" });
   }
   const subscription = await activeSubscription(req.viewer!.id);
@@ -285,7 +286,7 @@ app.post("/api/titles/:id/plays", requireViewer, async (req: AuthedRequest, res)
 
 app.post("/api/studio/titles", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
   const artist = await prisma.artist.findUnique({ where: { userId: req.viewer!.id } });
-  if (!artist) return res.status(403).json({ message: "Artist profile missing" });
+  if (!artist || artist.deletedAt) return res.status(403).json({ message: "Ce compte artiste est inactif" });
   const title = await prisma.title.create({
     data: {
       artistId: artist.id,
@@ -381,6 +382,9 @@ app.post("/api/admin/titles/:id/deletion", requireViewer, requireRole("ADMIN"), 
   const existing = await prisma.title.findUnique({ where: { id: req.params.id }, include: titleInclude });
   if (!existing) return res.status(404).json({ message: "Not found" });
   const remove = req.body.deleted !== false;
+  if (!remove && existing.artist.deletedAt) {
+    return res.status(409).json({ message: "Cet artiste est inactif" });
+  }
   const title = await prisma.title.update({
     where: { id: existing.id },
     data: { deletedAt: remove ? existing.deletedAt ?? new Date() : null },
@@ -481,7 +485,7 @@ app.post("/api/admin/price-tiers", requireViewer, requireRole("ADMIN"), async (r
 
 app.get("/api/admin/artists", requireViewer, requireRole("ADMIN"), async (_req, res) => {
   const artists = await prisma.artist.findMany({
-    include: { user: true, _count: { select: { titles: { where: { deletedAt: null } } } } },
+    include: { user: true, _count: { select: { titles: true } } },
     orderBy: { user: { name: "asc" } },
   });
   res.json(artists.map((artist) => ({
@@ -489,6 +493,7 @@ app.get("/api/admin/artists", requireViewer, requireRole("ADMIN"), async (_req, 
     name: artist.user.name,
     email: artist.user.email,
     titles: artist._count.titles,
+    deletedAt: artist.deletedAt,
   })));
 });
 
@@ -548,12 +553,122 @@ app.post("/api/admin/artists", requireViewer, requireRole("ADMIN"), async (req, 
   }
 });
 
+app.patch("/api/admin/artists/:id", requireViewer, requireRole("ADMIN"), async (req, res) => {
+  const artist = await prisma.artist.findUnique({ where: { id: req.params.id }, include: { user: true } });
+  if (!artist) return res.status(404).json({ message: "Artiste introuvable" });
+  const name = String(req.body.name || "").trim();
+  const email = String(req.body.email || "").trim().toLowerCase();
+  if (!name || !email) return res.status(400).json({ message: "Le nom et l'email sont requis" });
+  const taken = await prisma.user.findFirst({ where: { email, NOT: { id: artist.userId } } });
+  if (taken) return res.status(409).json({ message: "Un compte existe déjà pour cet email" });
+
+  const adminAuth = firebaseAdminAuth();
+  if (adminAuth && !artist.user.providerUserId.startsWith("dev-")) {
+    try {
+      await adminAuth.updateUser(artist.user.providerUserId, { email, displayName: name });
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "auth/email-already-exists") {
+        return res.status(409).json({ message: "Un compte existe déjà pour cet email" });
+      }
+      if (code !== "auth/user-not-found") {
+        return res.status(500).json({ message: "La modification du compte a échoué" });
+      }
+    }
+  }
+  const user = await prisma.user.update({ where: { id: artist.userId }, data: { name, email } });
+  const titles = await prisma.title.count({ where: { artistId: artist.id, deletedAt: null } });
+  res.json({ id: artist.id, name: user.name, email: user.email, titles });
+});
+
+app.post("/api/admin/artists/:id/activation", requireViewer, requireRole("ADMIN"), async (req, res) => {
+  const artist = await prisma.artist.findUnique({ where: { id: req.params.id }, include: { user: true } });
+  if (!artist) return res.status(404).json({ message: "Artiste introuvable" });
+  const adminAuth = firebaseAdminAuth();
+  if (!adminAuth) return res.status(503).json({ message: "Firebase Auth n'est pas configuré" });
+
+  const temporaryPassword = randomBytes(18).toString("base64url");
+  const cmsUrl = process.env.CMS_URL || "http://localhost:5174";
+  try {
+    let record = null as Awaited<ReturnType<typeof adminAuth.getUser>> | null;
+    if (!artist.user.providerUserId.startsWith("dev-")) {
+      record = await adminAuth.getUser(artist.user.providerUserId).catch(() => null);
+    }
+    if (!record) record = await adminAuth.getUserByEmail(artist.user.email).catch(() => null);
+    if (!record) {
+      record = await adminAuth.createUser({
+        email: artist.user.email,
+        password: temporaryPassword,
+        displayName: artist.user.name,
+        emailVerified: false,
+      });
+    } else {
+      await adminAuth.updateUser(record.uid, { password: temporaryPassword, displayName: artist.user.name });
+    }
+    await adminAuth.setCustomUserClaims(record.uid, { role: "ARTIST" });
+    if (artist.user.providerUserId !== record.uid) {
+      await prisma.user.update({ where: { id: artist.userId }, data: { providerUserId: record.uid } });
+    }
+    const resetLink = await adminAuth.generatePasswordResetLink(artist.user.email, { url: cmsUrl });
+    const delivery = await sendArtistInvite({
+      to: artist.user.email,
+      name: artist.user.name,
+      temporaryPassword,
+      resetLink,
+      cmsUrl,
+    });
+    if (!delivery.emailed && process.env.ALLOW_DEV_AUTH !== "true") {
+      return res.status(503).json({ message: "L'envoi d'email n'est pas configuré" });
+    }
+    res.json({
+      email: artist.user.email,
+      emailed: delivery.emailed,
+      ...(delivery.emailed ? {} : { temporaryPassword, resetLink }),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Envoi impossible";
+    res.status(500).json({ message });
+  }
+});
+
+app.delete("/api/admin/artists/:id", requireViewer, requireRole("ADMIN"), async (req: AuthedRequest, res) => {
+  const artist = await prisma.artist.findUnique({
+    where: { id: req.params.id },
+    include: {
+      titles: { select: { id: true } },
+    },
+  });
+  if (!artist) return res.status(404).json({ message: "Artiste introuvable" });
+  if (artist.userId === req.viewer!.id) {
+    return res.status(409).json({ message: "Vous ne pouvez pas retirer votre propre compte" });
+  }
+
+  const now = new Date();
+  await prisma.$transaction([
+    prisma.artist.update({
+      where: { id: artist.id },
+      data: { deletedAt: artist.deletedAt ?? now },
+    }),
+    prisma.title.updateMany({
+      where: { artistId: artist.id, deletedAt: null },
+      data: { deletedAt: now },
+    }),
+    prisma.concert.updateMany({
+      where: { artistId: artist.id, deletedAt: null },
+      data: { deletedAt: now },
+    }),
+  ]);
+  await Promise.all(artist.titles.map((title) => unindexTitle(title.id).catch(() => undefined)));
+  await cacheDel("titles:approved").catch(() => undefined);
+  res.status(204).end();
+});
+
 app.post("/api/checkout/stripe", requireViewer, async (req: AuthedRequest, res) => {
   const stripe = stripeClient();
   const concert = req.body.concertId
     ? await prisma.concert.findUnique({ where: { id: String(req.body.concertId) } })
     : null;
-  if (req.body.concertId && (!concert || concert.status !== "PUBLISHED")) {
+  if (req.body.concertId && (!concert || concert.deletedAt || concert.status !== "PUBLISHED")) {
     return res.status(404).json({ message: "Concert introuvable" });
   }
   const plan = req.body.planId ? await prisma.plan.findUnique({ where: { id: String(req.body.planId) } }) : null;
@@ -727,7 +842,7 @@ function presentConcert(concert: {
 
 app.get("/api/concerts", optionalViewer, async (req: AuthedRequest, res) => {
   const concerts = await prisma.concert.findMany({
-    where: { status: "PUBLISHED" },
+    where: { status: "PUBLISHED", deletedAt: null, artist: { deletedAt: null } },
     include: {
       artist: { include: { user: true } },
       tickets: { where: { userId: req.viewer?.id ?? "anonymous" } },
@@ -763,7 +878,7 @@ app.get("/api/studio/concerts", requireViewer, requireRole("ARTIST"), async (req
 
 app.post("/api/studio/concerts", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
   const artist = await prisma.artist.findUnique({ where: { userId: req.viewer!.id } });
-  if (!artist) return res.status(403).json({ message: "Artist profile missing" });
+  if (!artist || artist.deletedAt) return res.status(403).json({ message: "Ce compte artiste est inactif" });
   const startsAt = new Date(String(req.body.startsAt || ""));
   if (Number.isNaN(startsAt.getTime())) return res.status(400).json({ message: "La date du concert est requise" });
   const ticketPriceCents = Number(req.body.ticketPriceCents);

@@ -171,8 +171,8 @@ async function creditArtist(input: {
 }
 
 export async function recordView(input: { userId: string; titleId: string; secondsHeard: number }) {
-  const title = await prisma.title.findUnique({ where: { id: input.titleId } });
-  if (!title || title.deletedAt || title.status !== "APPROVED") {
+  const title = await prisma.title.findUnique({ where: { id: input.titleId }, include: { artist: true } });
+  if (!title || title.deletedAt || title.artist.deletedAt || title.status !== "APPROVED") {
     const error = new Error("Not found") as Error & { status?: number };
     error.status = 404;
     throw error;
@@ -201,8 +201,8 @@ export async function recordView(input: { userId: string; titleId: string; secon
 }
 
 export async function sellTicket(input: { userId: string; concertId: string; externalId?: string }) {
-  const concert = await prisma.concert.findUnique({ where: { id: input.concertId } });
-  if (!concert || concert.status !== "PUBLISHED") {
+  const concert = await prisma.concert.findUnique({ where: { id: input.concertId }, include: { artist: true } });
+  if (!concert || concert.deletedAt || concert.artist.deletedAt || concert.status !== "PUBLISHED") {
     const error = new Error("Concert introuvable") as Error & { status?: number };
     error.status = 404;
     throw error;

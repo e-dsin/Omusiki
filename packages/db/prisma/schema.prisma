@@ -58,14 +58,17 @@ model User {
 }
 
 model Artist {
-  id                 String   @id @default(cuid())
-  userId             String   @unique
-  user               User     @relation(fields: [userId], references: [id])
+  id                 String    @id @default(cuid())
+  userId             String    @unique
+  user               User      @relation(fields: [userId], references: [id])
   bio                String?
-  verificationStatus String   @default("pending")
+  verificationStatus String    @default("pending")
+  deletedAt          DateTime?
   titles             Title[]
   wallet             Wallet?
   concerts           Concert[]
+
+  @@index([deletedAt])
 }
 
 model PlatformSetting {
@@ -107,10 +110,12 @@ model Concert {
   currency         String         @default("eur")
   status           ConcertStatus  @default(DRAFT)
   streamUrl        String?
+  deletedAt        DateTime?
   createdAt        DateTime       @default(now())
   tickets          Ticket[]
 
   @@index([status, startsAt])
+  @@index([deletedAt])
 }
 
 model Ticket {

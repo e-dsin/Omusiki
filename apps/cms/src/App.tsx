@@ -164,6 +164,59 @@ export function App() {
     }
   }
 
+  async function saveArtist(id: string, name: string, email: string) {
+    if (busy) return;
+    setBusy(`artist-save:${id}`);
+    setMessage("");
+    try {
+      await api(`/api/admin/artists/${id}`, { method: "PATCH", body: JSON.stringify({ name, email }) });
+      setMessage("Artiste modifié");
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Modification impossible");
+      throw error;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function resendArtist(id: string) {
+    if (busy) return;
+    setBusy(`artist-mail:${id}`);
+    setMessage("");
+    try {
+      const sent = await api<{ email: string; emailed: boolean; temporaryPassword?: string }>(
+        `/api/admin/artists/${id}/activation`,
+        { method: "POST" },
+      );
+      setMessage(
+        sent.emailed
+          ? `Email d'activation renvoyé à ${sent.email}`
+          : `Email non envoyé. Mot de passe temporaire pour ${sent.email} : ${sent.temporaryPassword}`,
+      );
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Envoi impossible");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteArtist(id: string, name: string) {
+    if (busy) return;
+    if (!window.confirm(`Retirer ${name} du catalogue ? Ses titres et concerts restent enregistrés, mais ne seront plus accessibles au public.`)) return;
+    setBusy(`artist-delete:${id}`);
+    setMessage("");
+    try {
+      await api(`/api/admin/artists/${id}`, { method: "DELETE" });
+      setMessage("Artiste retiré du catalogue");
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Suppression impossible");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function saveRevenue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -527,7 +580,7 @@ export function App() {
           <label>Email<input name="email" type="email" placeholder="artiste@exemple.com" required disabled={busy !== null} /></label>
           <BusyButton active={busy === "artist"} locked={busy !== null} label="Créer et envoyer l'invitation" pendingLabel="Invitation…" />
         </form>
-        <ArtistTable artists={artists} />
+        <ArtistTable artists={artists} busy={busy} onSave={saveArtist} onResend={resendArtist} onDelete={deleteArtist} />
       </Page>
     );
   } else if (page === "/prices" && admin) {
@@ -888,21 +941,66 @@ function AdTable({ ads, busy, onToggle, onDelete }: { ads: Ad[]; busy: string | 
   );
 }
 
-function ArtistTable({ artists }: { artists: ArtistAccount[] }) {
+function ArtistTable({
+  artists,
+  busy,
+  onSave,
+  onResend,
+  onDelete,
+}: {
+  artists: ArtistAccount[];
+  busy: string | null;
+  onSave: (id: string, name: string, email: string) => Promise<void>;
+  onResend: (id: string) => void;
+  onDelete: (id: string, name: string) => void;
+}) {
+  const [editing, setEditing] = useState<string | null>(null);
   if (artists.length === 0) return <p className="empty">Aucun artiste pour le moment.</p>;
   return (
     <div className="table-wrap">
       <table>
         <thead>
-          <tr><th>Nom</th><th>Email</th><th>Titres</th></tr>
+          <tr><th>Nom</th><th>Email</th><th>Titres</th><th></th></tr>
         </thead>
         <tbody>
           {artists.map((artist) => (
-            <tr key={artist.id}>
-              <td>{artist.name}</td>
-              <td>{artist.email}</td>
-              <td>{artist.titles}</td>
-            </tr>
+            editing === artist.id ? (
+              <tr key={artist.id}>
+                <td colSpan={4}>
+                  <form
+                    className="artist-edit"
+                    onSubmit={async (event) => {
+                      event.preventDefault();
+                      const form = new FormData(event.currentTarget);
+                      try {
+                        await onSave(artist.id, String(form.get("name") || ""), String(form.get("email") || ""));
+                        setEditing(null);
+                      } catch {
+                        // The page notice already explains the failure.
+                      }
+                    }}
+                  >
+                    <input name="name" aria-label="Nom" defaultValue={artist.name} required disabled={busy !== null} />
+                    <input name="email" type="email" aria-label="Email" defaultValue={artist.email} required disabled={busy !== null} />
+                    <BusyButton active={busy === `artist-save:${artist.id}`} locked={busy !== null} label="Enregistrer" pendingLabel="Enregistrement…" />
+                    <BusyButton active={false} locked={busy !== null} label="Annuler" pendingLabel="Annuler" type="button" className="ghost" onClick={() => setEditing(null)} />
+                  </form>
+                </td>
+              </tr>
+            ) : (
+              <tr key={artist.id}>
+                <td>{artist.name} {artist.deletedAt && <span className="badge deleted">Inactif</span>}</td>
+                <td>{artist.email}</td>
+                <td>{artist.titles}</td>
+                <td className="actions">
+                  <BusyButton active={false} locked={busy !== null} label="Modifier" pendingLabel="Modifier" type="button" className="ghost" onClick={() => setEditing(artist.id)} />
+                  <BusyButton active={busy === `artist-mail:${artist.id}`} locked={busy !== null} label="Renvoyer l'activation" pendingLabel="Envoi…" type="button" className="ghost" onClick={() => onResend(artist.id)} />
+                  {!artist.deletedAt && (
+                    <BusyButton active={busy === `artist-delete:${artist.id}`} locked={busy !== null} label="Supprimer" pendingLabel="Retrait…" type="button" className="ghost" onClick={() => onDelete(artist.id, artist.name)} />
+                  )}
+                </td>
+              </tr>
+            )
           ))}
         </tbody>
       </table>
