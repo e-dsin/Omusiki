@@ -1,0 +1,13 @@
+{
+  "projects": {
+    "default": "o-musiki-ca0ed"
+  },
+  "targets": {
+    "o-musiki-ca0ed": {
+      "hosting": {
+        "web": ["o-musiki-ca0ed"],
+        "cms": ["o-musiki-ca0ed-cms"]
+      }
+    }
+  }
+}

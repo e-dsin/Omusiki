@@ -13,6 +13,10 @@ dist-ssr
 *.local
 .env
 .expo
+.firebase/
+/deploy/vps/*.env
+/deploy/vps/.env
+gha-creds-*.json
 apps/web/dist
 apps/cms/dist
 

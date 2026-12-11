@@ -1,0 +1,18 @@
+{
+  "hosting": [
+    {
+      "target": "web",
+      "public": "apps/web/dist",
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "predeploy": ["\"${OMUSIKI_NODE:-node}\" \"$PROJECT_DIR/scripts/firebase-predeploy.mjs\" web"],
+      "rewrites": [{ "source": "**", "destination": "/index.html" }]
+    },
+    {
+      "target": "cms",
+      "public": "apps/cms/dist",
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "predeploy": ["\"${OMUSIKI_NODE:-node}\" \"$PROJECT_DIR/scripts/firebase-predeploy.mjs\" cms"],
+      "rewrites": [{ "source": "**", "destination": "/index.html" }]
+    }
+  ]
+}
