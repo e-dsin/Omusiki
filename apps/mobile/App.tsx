@@ -727,10 +727,8 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
           <Text style={styles.lede}>{title.artistName} · {title.genre}{title.country ? ` · ${title.country}` : ""}</Text>
           {title.description ? <Text style={styles.muted}>{title.description}</Text> : null}
           <AdSpace token={token} />
-          {streamId ? (
-            <Player playbackId={streamId} playbackToken={playback?.token} title={title.name} />
-          ) : playback?.hlsUrl ? (
-            <LocalPlayer uri={playback.hlsUrl} />
+          {streamId || playback?.hlsUrl ? (
+            <Player playbackId={streamId ?? ""} playbackToken={playback?.token} hlsUrl={playback?.hlsUrl} title={title.name} />
           ) : null}
           <BusyButton label="Bande-annonce" pendingLabel="Bande-annonce…" busy={busy === "trailer"} disabled={busy !== null} variant="ghost" onPress={() => play("trailer")} />
           <BusyButton label="Écouter" pendingLabel="Lecture…" busy={busy === "full"} disabled={busy !== null} onPress={() => play("full")} />

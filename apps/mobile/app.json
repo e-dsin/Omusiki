@@ -18,8 +18,11 @@
       "expo-video",
       [
         "@mux/mux-react-native-player/plugin",
-        { "enablePictureInPicture": true }
-      ]
+        {
+          "enablePictureInPicture": true
+        }
+      ],
+      "expo-status-bar"
     ]
   }
 }
