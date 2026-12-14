@@ -4,7 +4,7 @@ import { Account } from "./account";
 import { Concerts } from "./concerts";
 import { Home } from "./home";
 import { Plans } from "./plans";
-import type { Concert, Plan, Subscription, Title, Viewer } from "./types";
+import type { Concert, HomeShelves, Plan, Subscription, Title, Viewer } from "./types";
 import { Watch } from "./watch";
 
 const nav = [
@@ -22,6 +22,7 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
   const watchId = path.startsWith("/titre/") ? decodeURIComponent(path.slice("/titre/".length).split("/")[0] || "") : "";
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [titles, setTitles] = useState<Title[] | null>(null);
+  const [shelves, setShelves] = useState<HomeShelves | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [concerts, setConcerts] = useState<Concert[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
@@ -58,6 +59,13 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
     api<Concert[]>("/api/concerts").then((rows) => {
       if (!cancel) setConcerts(rows);
     }).catch(() => undefined);
+    if (path === "/" && !query) {
+      api<HomeShelves>("/api/home").then((rows) => {
+        if (!cancel) setShelves(rows);
+      }).catch(() => {
+        if (!cancel) setShelves({ recent: [], popular: [], interests: [] });
+      });
+    }
     return () => {
       cancel = true;
     };
@@ -70,7 +78,16 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
   }
 
   const initial = (viewer?.name || viewer?.email || "?").trim().charAt(0).toUpperCase();
-  let page = <Home titles={titles || []} loading={titles === null} query={path === "/recherche" ? query : ""} />;
+  const searching = path === "/recherche" && Boolean(query);
+  let page = (
+    <Home
+      titles={titles || []}
+      shelves={shelves}
+      loading={searching ? titles === null : shelves === null}
+      query={searching ? query : ""}
+      name={viewer?.name}
+    />
+  );
   if (watchId) page = <Watch id={watchId} catalog={titles || []} />;
   else if (path === "/abonnements") page = <Plans plans={plans} subscription={subscription} onSubscription={setSubscription} />;
   else if (path === "/concerts") page = <Concerts concerts={concerts} onChange={setConcerts} />;

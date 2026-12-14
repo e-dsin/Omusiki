@@ -1,0 +1,9 @@
+# Migrations de la base
+
+Toute modification du schéma Prisma doit être accompagnée d'une migration SQL versionnée dans `packages/db/prisma/migrations`. En développement, avec une base de développement dédiée et `DATABASE_URL` configurée, exécuter `npm run db:migrate -- --name nom_de_la_modification`, vérifier le SQL généré, puis committer le schéma et la migration ensemble. Ne jamais utiliser la base de production avec `prisma migrate dev` ou `prisma db push`.
+
+À chaque déploiement du backend, une sauvegarde PostgreSQL au format personnalisé est créée et son catalogue est vérifié dans `/home/ubuntu/omusiki-backups`, avec des permissions privées. Si la sauvegarde échoue, aucune migration n'est lancée. Les sauvegardes restent sur le VPS : prévoir aussi une copie chiffrée hors du serveur et une politique de conservation.
+
+La première exécution vérifie que la base existante correspond exactement au schéma de référence avant de marquer la migration initiale comme appliquée. Ensuite, `prisma migrate deploy` applique les migrations en attente et une comparaison bloque le déploiement si le schéma ne correspond toujours pas. Les autres environnements existants doivent être initialisés séparément après vérification de leur schéma ; une base vide peut appliquer la migration initiale normalement avec `prisma migrate deploy`.
+
+Une migration peut être destructive ou incompatible avec l'ancienne application : relire son SQL et privilégier les changements compatibles avec les deux versions. En cas d'échec, l'ancienne application peut être rétablie mais la base n'est pas automatiquement restaurée. Examiner l'état de la migration et les écritures effectuées après la sauvegarde avant toute restauration, qui remplacerait ces données. Tester régulièrement la restauration dans un environnement isolé.

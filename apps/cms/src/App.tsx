@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { onAuthStateChanged } from "firebase/auth";
+import MuxPlayer from "@mux/mux-player-react";
 import {
   disconnectFirebase,
   firebaseAuth,
@@ -10,7 +11,7 @@ import {
   signOutFirebase,
   sendPasswordReset,
 } from "./firebase";
-import { accessLabel, api, roleLabel, statusLabel, type Ad, type ArtistAccount, type ConcertDraft, type RevenueSetting, type Tier, type Title, type Viewer, type WalletView } from "./api";
+import { accessLabel, api, roleLabel, statusLabel, type Ad, type ArtistAccount, type ConcertDraft, type RevenueSetting, type Tier, type Title, type TitleMedia, type TitlePreview, type Viewer, type WalletView } from "./api";
 
 export function App() {
   const [token, setToken] = useState(firebaseReady ? null : localStorage.getItem("omusiki_cms_token"));
@@ -24,6 +25,7 @@ export function App() {
   const [wallet, setWallet] = useState<WalletView | null>(null);
   const [concerts, setConcerts] = useState<ConcertDraft[]>([]);
   const [ads, setAds] = useState<Ad[]>([]);
+  const [review, setReview] = useState<TitlePreview | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [upload, setUpload] = useState<{ kind: "trailer" | "full"; percent: number } | null>(null);
@@ -410,6 +412,19 @@ export function App() {
     }
   }
 
+  async function openReview(id: string) {
+    if (busy) return;
+    setBusy(`review:${id}`);
+    setMessage("");
+    try {
+      setReview(await api<TitlePreview>(`/api/admin/titles/${id}/preview`));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Aperçu impossible");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function decide(id: string, status: "APPROVED" | "REFUSED") {
     if (busy) return;
     setBusy(`decide:${id}:${status}`);
@@ -417,6 +432,7 @@ export function App() {
     try {
       await api(`/api/admin/titles/${id}/decision`, { method: "POST", body: JSON.stringify({ status }) });
       setMessage(status === "APPROVED" ? "Titre validé" : "Titre refusé");
+      setReview((current) => current?.id === id ? { ...current, status } : current);
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Décision impossible");
@@ -568,8 +584,9 @@ export function App() {
   const pending = activeTitles.filter((title) => title.status === "SUBMITTED");
   if (page === "/titles" && (admin || artist)) {
     content = (
-      <Page title="Titres" lede={admin ? "Le catalogue complet, avec les dépôts qui attendent une décision. Un titre retiré reste en base et disparaît du catalogue." : "Les titres que vous avez déposés."}>
-        <TitleTable titles={titles} admin={admin} busy={busy} onDecide={decide} onRemove={admin ? removeTitle : undefined} />
+      <Page title="Titres" lede={admin ? "Le catalogue complet, avec les dépôts qui attendent une décision. Ouvrez un dépôt pour écouter le fichier avant de le valider ou de le refuser." : "Les titres que vous avez déposés."}>
+        {admin && review && <ReviewPanel review={review} busy={busy} onClose={() => setReview(null)} onDecide={decide} />}
+        <TitleTable titles={titles} admin={admin} busy={busy} onDecide={decide} onReview={admin ? openReview : undefined} onRemove={admin ? removeTitle : undefined} />
       </Page>
     );
   } else if (page === "/artists" && admin) {
@@ -714,13 +731,14 @@ export function App() {
           <Stat label="Validés" value={approved} />
           <Stat label={admin ? "Artistes" : "Brouillons"} value={admin ? artists.length : activeTitles.filter((title) => title.status === "DRAFT").length} />
         </section>
+        {admin && review && <ReviewPanel review={review} busy={busy} onClose={() => setReview(null)} onDecide={decide} />}
         {admin && pending.length > 0 && (
           <Block title="À valider">
-            <TitleTable titles={pending} admin busy={busy} onDecide={decide} onRemove={removeTitle} />
+            <TitleTable titles={pending} admin busy={busy} onDecide={decide} onReview={openReview} onRemove={removeTitle} />
           </Block>
         )}
         <Block title={admin ? "Catalogue récent" : "Vos titres"}>
-          <TitleTable titles={(admin ? titles : activeTitles).slice(0, 8)} admin={admin} busy={busy} onDecide={decide} onRemove={admin ? removeTitle : undefined} />
+          <TitleTable titles={(admin ? titles : activeTitles).slice(0, 8)} admin={admin} busy={busy} onDecide={decide} onReview={admin ? openReview : undefined} onRemove={admin ? removeTitle : undefined} />
         </Block>
       </Page>
     );
@@ -868,7 +886,103 @@ function Stat({ label, value }: { label: string; value: number | string }) {
   );
 }
 
-function TitleTable({ titles, admin, busy, onDecide, onRemove }: { titles: Title[]; admin: boolean; busy: string | null; onDecide: (id: string, status: "APPROVED" | "REFUSED") => void; onRemove?: (id: string, deleted: boolean) => void }) {
+function ReviewPanel({
+  review,
+  busy,
+  onClose,
+  onDecide,
+}: {
+  review: TitlePreview;
+  busy: string | null;
+  onClose: () => void;
+  onDecide: (id: string, status: "APPROVED" | "REFUSED") => void;
+}) {
+  const [kind, setKind] = useState<"trailer" | "full">(review.full.playbackId || review.full.hlsUrl ? "full" : "trailer");
+  useEffect(() => {
+    setKind(review.full.playbackId || review.full.hlsUrl ? "full" : "trailer");
+  }, [review.id, review.full.playbackId, review.full.hlsUrl]);
+  return (
+    <article className="review" id="title-review">
+      <header className="review-head">
+        <div>
+          <h2>{review.name}</h2>
+          <p>
+            {review.artistName || "Artiste"} · {review.genre}
+            {review.country ? ` · ${review.country}` : ""} · {accessLabel(review.access)} · {review.deletedAt ? "Supprimé" : statusLabel(review.status)}
+          </p>
+        </div>
+        {review.coverUrl ? <img className="review-cover" src={review.coverUrl} alt="" /> : null}
+      </header>
+      {review.description ? <p className="copy">{review.description}</p> : <p className="empty">Aucune description.</p>}
+      <div className="review-actions">
+        <button className={kind === "trailer" ? "primary" : "ghost"} type="button" onClick={() => setKind("trailer")}>Bande-annonce</button>
+        <button className={kind === "full" ? "primary" : "ghost"} type="button" onClick={() => setKind("full")}>Titre complet</button>
+        <button className="ghost" type="button" onClick={onClose}>Fermer</button>
+      </div>
+      <PreviewStage media={kind === "full" ? review.full : review.trailer} />
+      {!review.deletedAt && review.status === "SUBMITTED" && (
+        <div className="review-actions">
+          <BusyButton active={busy === `decide:${review.id}:APPROVED`} locked={busy !== null} label="Valider" pendingLabel="Validation…" type="button" className="primary" onClick={() => onDecide(review.id, "APPROVED")} />
+          <BusyButton active={busy === `decide:${review.id}:REFUSED`} locked={busy !== null} label="Refuser" pendingLabel="Refus…" type="button" className="ghost" onClick={() => onDecide(review.id, "REFUSED")} />
+        </div>
+      )}
+    </article>
+  );
+}
+
+function PreviewStage({ media }: { media: TitleMedia }) {
+  const playbackId = mediaPlaybackId(media);
+  const [publicStream, setPublicStream] = useState<boolean | null>(playbackId && !media.token ? true : null);
+  useEffect(() => {
+    if (!playbackId || !media.token) {
+      setPublicStream(playbackId ? true : null);
+      return;
+    }
+    let cancel = false;
+    setPublicStream(null);
+    fetch(`https://stream.mux.com/${playbackId}.m3u8`)
+      .then((response) => {
+        if (!cancel) setPublicStream(response.ok);
+      })
+      .catch(() => {
+        if (!cancel) setPublicStream(false);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [playbackId, media.token]);
+  if (!playbackId && !media.hlsUrl) return <p className="empty">Ce fichier n'a pas été déposé.</p>;
+  if (!playbackId && media.hlsUrl && !media.hlsUrl.includes(".m3u8")) {
+    const audio = /\.(mp3|wav|aac|ogg|m4a)(\?|$)/i.test(media.hlsUrl);
+    return (
+      <div className="review-stage">
+        {audio ? <audio src={media.hlsUrl} controls /> : <video src={media.hlsUrl} controls />}
+      </div>
+    );
+  }
+  if (!playbackId || publicStream === null) {
+    return <p className="empty">{playbackId ? "Ouverture…" : "Ce fichier n'est pas lisible dans le navigateur."}</p>;
+  }
+  return (
+    <div className="review-stage">
+      <MuxPlayer
+        playbackId={playbackId}
+        tokens={media.token && publicStream === false ? { playback: media.token } : undefined}
+        streamType="on-demand"
+        accentColor="#e254d4"
+      />
+    </div>
+  );
+}
+
+function mediaPlaybackId(media: TitleMedia) {
+  const explicit = media.playbackId?.trim();
+  if (explicit && !explicit.startsWith("http")) return explicit;
+  const fromUrl = media.hlsUrl?.match(/stream\.mux\.com\/([^./?]+)/);
+  return fromUrl?.[1] ?? null;
+}
+
+function TitleTable({ titles, admin, busy, onDecide, onReview, onRemove }: { titles: Title[]; admin: boolean; busy: string | null; onDecide: (id: string, status: "APPROVED" | "REFUSED") => void; onReview?: (id: string) => void; onRemove?: (id: string, deleted: boolean) => void }) {
   if (titles.length === 0) return <p className="empty">Aucun titre dans cette vue.</p>;
   return (
     <div className="table-wrap">
@@ -893,6 +1007,9 @@ function TitleTable({ titles, admin, busy, onDecide, onRemove }: { titles: Title
               <td><span className={`badge ${title.deletedAt ? "deleted" : title.status.toLowerCase()}`}>{title.deletedAt ? "Supprimé" : statusLabel(title.status)}</span></td>
               {admin && (
                 <td className="actions">
+                  {onReview && (
+                    <BusyButton active={busy === `review:${title.id}`} locked={busy !== null} label="Voir" pendingLabel="Ouverture…" type="button" className="ghost" onClick={() => onReview(title.id)} />
+                  )}
                   {!title.deletedAt && title.status === "SUBMITTED" && (
                     <>
                       <BusyButton active={busy === `decide:${title.id}:APPROVED`} locked={busy !== null} label="Valider" pendingLabel="Validation…" type="button" onClick={() => onDecide(title.id, "APPROVED")} />

@@ -1,3 +1,9 @@
+export interface HomeShelves {
+  recent: Title[];
+  popular: Title[];
+  interests: Title[];
+}
+
 export interface Title {
   id: string;
   name: string;

@@ -31,8 +31,42 @@ previous_functions=$(sudo -n docker inspect --format '{{.Image}}' omusiki-backen
 compose "$image" config --quiet
 compose "$image" build api
 
-# Refuse schema drift: this command only compares the schema and never changes data.
-compose "$image" run --rm --no-deps api ./node_modules/.bin/prisma migrate diff \
+prisma() {
+  compose "$image" run -T --rm --no-deps api ./node_modules/.bin/prisma "$@" --schema /app/packages/db/prisma/schema.prisma
+}
+
+# A backup is mandatory before Prisma can modify the database, including baseline metadata.
+umask 077
+backup_dir="$HOME/omusiki-backups"
+mkdir -p "$backup_dir"
+chmod 700 "$backup_dir"
+backup="$backup_dir/pre-migration-${release_id}.dump"
+test ! -e "$backup" || { echo "La sauvegarde existe déjà : $backup" >&2; exit 1; }
+if ! sudo -n docker exec omusiki-backend-db-1 sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup"; then
+  rm -f "$backup"
+  echo 'Sauvegarde impossible ; aucune migration appliquée.' >&2
+  exit 1
+fi
+test -s "$backup" || { echo 'Sauvegarde vide ; aucune migration appliquée.' >&2; exit 1; }
+sudo -n docker exec -i omusiki-backend-db-1 pg_restore --list < "$backup" >/dev/null
+echo "Sauvegarde vérifiée : $backup"
+
+# Baseline an existing database only if it already exactly matches the schema.
+migration_table=$(printf '%s\n' "SELECT CASE WHEN to_regclass('public._prisma_migrations') IS NULL THEN 'absent' ELSE 'present' END;" |
+  sudo -n docker exec -i omusiki-backend-db-1 sh -c 'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At')
+if [[ "$migration_table" == absent ]]; then
+  compose "$image" run -T --rm --no-deps api ./node_modules/.bin/prisma migrate diff \
+    --from-schema-datasource /app/packages/db/prisma/schema.prisma \
+    --to-schema-datamodel /app/packages/db/prisma/schema.prisma --exit-code
+  prisma migrate resolve --applied 20261211000000_baseline
+elif [[ "$migration_table" != present ]]; then
+  echo 'Impossible de déterminer l’état des migrations.' >&2
+  exit 1
+fi
+
+prisma migrate deploy
+# Block application deployment if a schema edit was committed without a migration.
+compose "$image" run -T --rm --no-deps api ./node_modules/.bin/prisma migrate diff \
   --from-schema-datasource /app/packages/db/prisma/schema.prisma \
   --to-schema-datamodel /app/packages/db/prisma/schema.prisma --exit-code
 

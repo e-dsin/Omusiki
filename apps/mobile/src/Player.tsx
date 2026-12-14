@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { MuxVideoView, useMuxVideoPlayer } from "@mux/mux-react-native-player";
+import { requireOptionalNativeModule } from "expo-modules-core";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { styles } from "./theme";
+
+const muxPlayerAvailable = requireOptionalNativeModule("MuxReactNativePlayer") != null;
+const mux: typeof import("@mux/mux-react-native-player") | null = muxPlayerAvailable
+  ? require("@mux/mux-react-native-player")
+  : null;
 
 export function muxPlaybackId(playback: { playbackId?: string | null; hlsUrl?: string | null }) {
   const explicit = playback.playbackId?.trim();
@@ -11,6 +16,32 @@ export function muxPlaybackId(playback: { playbackId?: string | null; hlsUrl?: s
 }
 
 export function Player({
+  playbackId,
+  playbackToken,
+  hlsUrl,
+  title,
+}: {
+  playbackId: string;
+  playbackToken?: string | null;
+  hlsUrl?: string | null;
+  title?: string;
+}) {
+  if (mux && playbackId) {
+    return <MuxPlayer playbackId={playbackId} playbackToken={playbackToken} title={title} />;
+  }
+  const uri = streamUri(hlsUrl, playbackId, playbackToken);
+  if (!uri) return null;
+  return <LocalPlayer uri={uri} />;
+}
+
+function streamUri(hlsUrl: string | null | undefined, playbackId: string, token?: string | null) {
+  const base = hlsUrl || (playbackId ? `https://stream.mux.com/${playbackId}.m3u8` : "");
+  if (!base) return "";
+  if (!token) return base;
+  return `${base}${base.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+}
+
+function MuxPlayer({
   playbackId,
   playbackToken,
   title,
@@ -60,7 +91,7 @@ function MuxPlayback({
   const start = useCallback((instance: { play: () => Promise<void> }) => {
     instance.play().catch(() => undefined);
   }, []);
-  const player = useMuxVideoPlayer(
+  const player = mux!.useMuxVideoPlayer(
     {
       playbackId,
       playbackToken,
@@ -72,7 +103,8 @@ function MuxPlayback({
     },
     start,
   );
-  return <MuxVideoView player={player} controls="native" contentFit="contain" style={styles.player} />;
+  const View = mux!.MuxVideoView;
+  return <View player={player} controls="native" contentFit="contain" style={styles.player} />;
 }
 
 export function LocalPlayer({ uri }: { uri: string }) {
