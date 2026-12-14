@@ -660,6 +660,51 @@ a[aria-disabled="true"] { pointer-events: none; opacity: 0.45; }
   overflow: hidden;
 }
 .yt-card p { margin: 2px 0 0; color: #aaaaaa; font-size: 0.875rem; }
+.yt-thumb img { transition: transform 0.35s ease; }
+.yt-card:hover .yt-thumb img { transform: scale(1.04); }
+.home-dash { display: grid; gap: 28px; }
+.home-hello p { margin: 0; color: #aaaaaa; font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.home-hello h1 { margin: 4px 0 0; font-size: 1.8rem; }
+.home-hero {
+  position: relative;
+  display: block;
+  min-height: 280px;
+  border-radius: 18px;
+  overflow: hidden;
+  color: inherit;
+  text-decoration: none;
+  background: #181818;
+}
+.home-hero .yt-thumb { position: absolute; inset: 0; aspect-ratio: auto; border-radius: 0; }
+.home-hero .yt-thumb em { display: none; }
+.home-hero-copy {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  display: grid;
+  gap: 4px;
+  padding: 72px 28px 24px;
+  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.88));
+}
+.home-hero-copy span { color: #f3b4ea; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
+.home-hero-copy strong { font-size: 1.8rem; line-height: 1.15; }
+.home-hero-copy em { color: #d0d0d0; font-style: normal; }
+.home-shelf { display: grid; gap: 12px; min-width: 0; }
+.home-shelf header h2 { margin: 0; font-size: 1.15rem; }
+.home-shelf header p { margin: 2px 0 0; color: #aaaaaa; font-size: 0.875rem; }
+.home-rail {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(210px, 240px);
+  gap: 16px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  padding-bottom: 6px;
+}
+.home-rail .yt-card { scroll-snap-align: start; }
+.home-hero.yt-skeleton { min-height: 280px; }
 .yt-skeleton {
   aspect-ratio: 16 / 9;
   border-radius: 12px;
@@ -740,6 +785,9 @@ a[aria-disabled="true"] { pointer-events: none; opacity: 0.45; }
   .studio-frame { display: block; }
   .studio-side { display: none; }
   .studio-main { padding: 12px 12px 84px; }
+  .home-hero { min-height: 220px; }
+  .home-hello h1, .home-hero-copy strong { font-size: 1.35rem; }
+  .home-hero-copy { padding: 56px 16px 16px; }
   .studio-tabs {
     display: grid;
     grid-template-columns: repeat(4, 1fr);

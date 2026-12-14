@@ -184,6 +184,85 @@ app.post("/api/me/device-token", requireViewer, async (req: AuthedRequest, res) 
   res.json(row);
 });
 
+app.get("/api/home", optionalViewer, async (req: AuthedRequest, res) => {
+  const visible = { status: "APPROVED" as const, deletedAt: null, artist: { deletedAt: null } };
+  const history = req.viewer
+    ? await prisma.play.findMany({
+        where: { userId: req.viewer.id, title: visible },
+        orderBy: { startedAt: "desc" },
+        take: 80,
+        include: { title: { include: titleInclude } },
+      })
+    : [];
+  const recent = [];
+  const watched = new Set<string>();
+  const genres = new Set<string>();
+  const artistIds = new Set<string>();
+  for (const play of history) {
+    if (watched.has(play.titleId)) continue;
+    watched.add(play.titleId);
+    genres.add(play.title.genre);
+    artistIds.add(play.title.artistId);
+    if (recent.length < 12) recent.push(play.title);
+  }
+
+  const counts = await prisma.play.groupBy({
+    by: ["titleId"],
+    _count: { titleId: true },
+    orderBy: { _count: { titleId: "desc" } },
+    take: 24,
+  });
+  const playCountById = new Map(counts.map((row) => [row.titleId, row._count.titleId]));
+  const ranked = counts.length
+    ? await prisma.title.findMany({
+        where: { id: { in: counts.map((row) => row.titleId) }, ...visible },
+        include: titleInclude,
+      })
+    : [];
+  const popular = ranked
+    .sort((a, b) => (playCountById.get(b.id) ?? 0) - (playCountById.get(a.id) ?? 0))
+    .slice(0, 12);
+  if (!popular.length) {
+    popular.push(...await prisma.title.findMany({ where: visible, include: titleInclude, orderBy: { createdAt: "desc" }, take: 12 }));
+  }
+
+  const interestWhere = genres.size
+    ? {
+        ...visible,
+        id: { notIn: [...watched] },
+        OR: [
+          { genre: { in: [...genres] } },
+          { artistId: { in: [...artistIds] } },
+        ],
+      }
+    : {
+        ...visible,
+        ...(popular.length ? { id: { notIn: popular.map((title) => title.id) } } : {}),
+      };
+  let interests = await prisma.title.findMany({
+    where: interestWhere,
+    include: titleInclude,
+    orderBy: { createdAt: "desc" },
+    take: 12,
+  });
+  if (interests.length < 8) {
+    const excluded = new Set([...watched, ...popular.map((title) => title.id), ...interests.map((title) => title.id)]);
+    const extra = await prisma.title.findMany({
+      where: { ...visible, id: { notIn: [...excluded] } },
+      include: titleInclude,
+      orderBy: { createdAt: "desc" },
+      take: 12,
+    });
+    interests = [...interests, ...extra.filter((title) => !excluded.has(title.id))].slice(0, 12);
+  }
+
+  res.json({
+    recent: recent.map(summarize),
+    popular: popular.map((title) => ({ ...summarize(title), stats: { plays: playCountById.get(title.id) ?? 0 } })),
+    interests: interests.map(summarize),
+  });
+});
+
 app.get("/api/titles", optionalViewer, async (_req, res) => {
   const cached = await cacheGet("titles:approved");
   if (cached) return res.json(JSON.parse(cached));
@@ -350,6 +429,28 @@ app.get("/api/studio/titles", requireViewer, requireRole("ARTIST"), async (req: 
   });
   res.json(titles.map((title) => ({ ...summarize(title), description: title.description, deletedAt: title.deletedAt })));
 });
+
+app.get("/api/admin/titles/:id/preview", requireViewer, requireRole("ADMIN"), async (req, res) => {
+  const title = await prisma.title.findUnique({ where: { id: req.params.id }, include: titleInclude });
+  if (!title) return res.status(404).json({ message: "Titre introuvable" });
+  const [trailer, full] = await Promise.all([
+    previewPlayback(title.trailerPlaybackId),
+    previewPlayback(title.fullPlaybackId),
+  ]);
+  res.json({
+    ...summarize(title),
+    description: title.description,
+    deletedAt: title.deletedAt,
+    trailer,
+    full,
+  });
+});
+
+async function previewPlayback(playbackId: string | null) {
+  if (!playbackId) return { playbackId: null, hlsUrl: null, token: null };
+  const token = await signedPlaybackToken(playbackId).catch(() => null);
+  return { playbackId: muxPlaybackId(playbackId), hlsUrl: playbackUrl(playbackId), token };
+}
 
 app.post("/api/admin/titles/:id/decision", requireViewer, requireRole("ADMIN"), async (req, res) => {
   const status = req.body.status === "REFUSED" ? "REFUSED" : "APPROVED";

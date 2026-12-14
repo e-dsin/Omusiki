@@ -24,6 +24,21 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export interface Viewer { name: string; email: string; role: string; bio?: string }
 export interface Title { id: string; name: string; genre: string; status: string; access: string; artistName?: string; deletedAt?: string | null }
+export interface TitleMedia { playbackId?: string | null; hlsUrl?: string | null; token?: string | null }
+export interface TitlePreview {
+  id: string;
+  name: string;
+  artistName?: string;
+  genre: string;
+  country?: string | null;
+  coverUrl?: string | null;
+  description?: string | null;
+  access: string;
+  status: string;
+  deletedAt?: string | null;
+  trailer: TitleMedia;
+  full: TitleMedia;
+}
 export interface Tier { id: string; name: string; amountCents: number }
 export interface ArtistAccount { id: string; name: string; email: string; titles: number; deletedAt?: string | null }
 export interface RevenueSetting { artistSharePercent: number; viewValueCents: number; currency: string }
