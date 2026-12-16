@@ -25,6 +25,13 @@ export interface Title {
   hasTrailer: boolean;
   description?: string;
   price?: StorePrice | null;
+  stats?: { plays: number };
+}
+
+export interface HomeShelves {
+  recent: Title[];
+  popular: Title[];
+  interests: Title[];
 }
 
 export interface Concert {

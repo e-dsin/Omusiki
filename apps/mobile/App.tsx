@@ -9,7 +9,6 @@ import {
   ActivityIndicator,
   Image,
   BackHandler,
-  FlatList,
   KeyboardAvoidingView,
   Linking,
   Platform,
@@ -21,7 +20,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { accessLabel, api, explain, money, onSessionReplaced, type Ad, type Concert, type Plan, type Playback, type Title, type Viewer } from "./src/api";
+import { accessLabel, api, explain, money, onSessionReplaced, type Ad, type Concert, type HomeShelves, type Plan, type Playback, type Title, type Viewer } from "./src/api";
 import { clearDownloads, listDownloads, saveDownload, type SavedDownload } from "./src/downloads";
 import { beginSessionClaim, claimSignedInUser, endSessionClaim, firebaseAuth, firebaseReady, sessionClaimInProgress, signInWithEmail, signOutFirebase, signUpWithEmail } from "./firebase";
 import { LocalPlayer, Player, muxPlaybackId } from "./src/Player";
@@ -554,14 +553,20 @@ function AdSpace({ token }: { token: string }) {
 }
 
 function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => void }) {
-  const [titles, setTitles] = useState<Title[]>([]);
+  const [shelves, setShelves] = useState<HomeShelves | null>(null);
+  const [results, setResults] = useState<Title[] | null>(null);
+  const [name, setName] = useState("");
   const [concerts, setConcerts] = useState<Concert[]>([]);
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
-    api<Title[]>("/api/titles", token).then(setTitles).catch((error) => setMessage(explain(error)));
+    api<HomeShelves>("/api/home", token).then(setShelves).catch((error) => {
+      setMessage(explain(error));
+      setShelves({ recent: [], popular: [], interests: [] });
+    });
+    api<Viewer>("/api/me", token).then((me) => setName(me.name)).catch(() => undefined);
     api<Concert[]>("/api/concerts", token).then(setConcerts).catch(() => undefined);
     registerPush(token);
   }, [token]);
@@ -571,8 +576,12 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
     setBusy("search");
     setMessage("");
     try {
-      const path = query.trim() ? `/api/search?q=${encodeURIComponent(query.trim())}` : "/api/titles";
-      setTitles(await api<Title[]>(path, token));
+      const term = query.trim();
+      if (!term) {
+        setResults(null);
+        return;
+      }
+      setResults(await api<Title[]>(`/api/search?q=${encodeURIComponent(term)}`, token));
     } catch (error) {
       setMessage(explain(error));
     } finally {
@@ -593,54 +602,131 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
     }
   }
 
+  const featured = shelves?.popular[0] || shelves?.interests[0] || shelves?.recent[0] || null;
+  const searching = results !== null;
+
   return (
-    <FlatList
-      style={{ flex: 1 }}
-      data={titles}
-      keyExtractor={(item) => item.id}
-      contentContainerStyle={styles.body}
-      ListHeaderComponent={
-        <View style={{ gap: 12, marginBottom: 4 }}>
-          <View style={styles.brandRow}>
-            <View style={styles.mark}><Text style={styles.markText}>Ô</Text></View>
-            <Text style={styles.brand}>Ô musiki</Text>
-          </View>
-          <Text style={styles.lede}>Les bandes-annonces sont ouvertes. Le titre complet suit votre accès.</Text>
-          <AdSpace token={token} />
-          {message ? <Text style={styles.notice}>{message}</Text> : null}
-          <Field label="Recherche" value={query} onChangeText={setQuery} placeholder="Titre, artiste, genre" editable={!busy} />
-          <BusyButton label="Rechercher" pendingLabel="Recherche…" busy={busy === "search"} disabled={busy !== null} onPress={search} />
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.body}>
+      <View style={styles.brandRow}>
+        <View style={styles.mark}><Text style={styles.markText}>Ô</Text></View>
+        <Text style={styles.brand}>Ô musiki</Text>
+      </View>
+      {!searching && (
+        <View style={{ gap: 2 }}>
+          <Text style={styles.eyebrow}>{greeting()}</Text>
+          <Text style={styles.title}>{name || "Votre écoute"}</Text>
         </View>
-      }
-      ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
-      ListFooterComponent={
-        <View style={{ gap: 12, marginTop: 18 }}>
-          <Text style={styles.eyebrow}>Concerts</Text>
-          {concerts.length === 0 && <Text style={styles.muted}>Aucun concert annoncé.</Text>}
-          {concerts.map((concert) => (
-            <Pressable key={concert.id} style={styles.card} disabled={busy !== null} onPress={() => takeTicket(concert)}>
-              <Text style={styles.cardTitle}>{concert.name}</Text>
-              <Text style={styles.muted}>{concert.artistName} · {new Date(concert.startsAt).toLocaleString("fr-FR")}</Text>
-              <View style={styles.busyRow}>
-                {busy === concert.id ? <ActivityIndicator color={colors.goldSoft} size="small" /> : null}
-                <Text style={styles.ghostText}>
-                  {busy === concert.id ? (concert.streamUrl ? "Ouverture…" : "Billet…") : concert.streamUrl ? "Rejoindre" : `Billet · ${money(concert.ticketPriceCents, concert.currency)}`}
-                </Text>
-              </View>
-            </Pressable>
-          ))}
-        </View>
-      }
-      ListEmptyComponent={<Text style={styles.muted}>Aucun titre pour cette recherche.</Text>}
-      renderItem={({ item }) => (
-        <Pressable style={styles.card} onPress={() => onOpen(item.id)}>
-          <View style={styles.pill}><Text style={styles.pillText}>{accessLabel(item.access)}</Text></View>
-          <Text style={styles.cardTitle}>{item.name}</Text>
-          <Text style={styles.muted}>{item.artistName} · {item.genre}</Text>
-        </Pressable>
       )}
-    />
+      <AdSpace token={token} />
+      {message ? <Text style={styles.notice}>{message}</Text> : null}
+      <Field label="Recherche" value={query} onChangeText={setQuery} placeholder="Titre, artiste, genre" editable={!busy} />
+      <BusyButton label="Rechercher" pendingLabel="Recherche…" busy={busy === "search"} disabled={busy !== null} onPress={search} />
+      {searching ? (
+        <View style={{ gap: 12 }}>
+          <Text style={styles.title}>{`Résultats pour « ${query.trim()} »`}</Text>
+          {results.length === 0 && <Text style={styles.muted}>Aucun titre pour cette recherche.</Text>}
+          {results.map((title) => <TitleCard key={title.id} title={title} onOpen={onOpen} />)}
+        </View>
+      ) : shelves === null ? (
+        <ActivityIndicator color={colors.goldSoft} />
+      ) : !featured ? (
+        <Text style={styles.muted}>Aucun titre dans le catalogue.</Text>
+      ) : (
+        <View style={{ gap: 22 }}>
+          <Pressable style={[styles.card, styles.hero]} onPress={() => onOpen(featured.id)}>
+            <Text style={styles.eyebrow}>À écouter</Text>
+            <Text style={styles.title}>{featured.name}</Text>
+            <Text style={styles.muted}>{featured.artistName} · {featured.genre}</Text>
+          </Pressable>
+          <TitleShelf
+            title="Écoutés récemment"
+            lede="Les titres que vous avez lancés."
+            titles={shelves.recent}
+            empty="Lancez un titre, il reviendra ici."
+            onOpen={onOpen}
+          />
+          <TitleShelf
+            title="Les plus écoutés"
+            lede="Ce que le catalogue joue le plus."
+            titles={shelves.popular}
+            empty="Les écoutes du catalogue apparaîtront ici."
+            onOpen={onOpen}
+          />
+          <TitleShelf
+            title="Intérêts possibles"
+            lede={shelves.recent.length ? "Proche des genres et des artistes que vous écoutez." : "Une sélection à découvrir dans le catalogue."}
+            titles={shelves.interests}
+            empty="Le catalogue n'a pas encore d'autre piste à proposer."
+            onOpen={onOpen}
+          />
+        </View>
+      )}
+      <View style={{ gap: 12, marginTop: 8 }}>
+        <Text style={styles.eyebrow}>Concerts</Text>
+        {concerts.length === 0 && <Text style={styles.muted}>Aucun concert annoncé.</Text>}
+        {concerts.map((concert) => (
+          <Pressable key={concert.id} style={styles.card} disabled={busy !== null} onPress={() => takeTicket(concert)}>
+            <Text style={styles.cardTitle}>{concert.name}</Text>
+            <Text style={styles.muted}>{concert.artistName} · {new Date(concert.startsAt).toLocaleString("fr-FR")}</Text>
+            <View style={styles.busyRow}>
+              {busy === concert.id ? <ActivityIndicator color={colors.goldSoft} size="small" /> : null}
+              <Text style={styles.ghostText}>
+                {busy === concert.id ? (concert.streamUrl ? "Ouverture…" : "Billet…") : concert.streamUrl ? "Rejoindre" : `Billet · ${money(concert.ticketPriceCents, concert.currency)}`}
+              </Text>
+            </View>
+          </Pressable>
+        ))}
+      </View>
+    </ScrollView>
   );
+}
+
+function TitleShelf({
+  title,
+  lede,
+  titles,
+  empty,
+  onOpen,
+}: {
+  title: string;
+  lede: string;
+  titles: Title[];
+  empty: string;
+  onOpen: (id: string) => void;
+}) {
+  return (
+    <View style={styles.shelf}>
+      <Text style={styles.cardTitle}>{title}</Text>
+      <Text style={styles.muted}>{lede}</Text>
+      {titles.length === 0 ? <Text style={styles.muted}>{empty}</Text> : (
+        <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rail}>
+          {titles.map((item) => <TitleCard key={item.id} title={item} onOpen={onOpen} compact />)}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+function TitleCard({ title, onOpen, compact }: { title: Title; onOpen: (id: string) => void; compact?: boolean }) {
+  const plays = title.stats?.plays;
+  return (
+    <Pressable style={[styles.card, compact ? styles.shelfCard : null]} onPress={() => onOpen(title.id)}>
+      <View style={styles.pill}><Text style={styles.pillText}>{accessLabel(title.access)}</Text></View>
+      <Text style={styles.cardTitle}>{title.name}</Text>
+      <Text style={styles.muted}>
+        {title.artistName} · {title.genre}
+        {title.country ? ` · ${title.country}` : ""}
+        {plays ? ` · ${plays} lecture${plays > 1 ? "s" : ""}` : ""}
+      </Text>
+    </Pressable>
+  );
+}
+
+function greeting() {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Bonjour";
+  if (hour < 18) return "Bon après-midi";
+  return "Bonsoir";
 }
 
 function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack: () => void }) {

@@ -108,4 +108,8 @@ export const styles = StyleSheet.create({
     gap: 8,
   },
   adImage: { width: "100%", height: 140, borderRadius: 10, backgroundColor: colors.bg },
+  shelf: { gap: 8 },
+  rail: { gap: 10, paddingRight: 4 },
+  shelfCard: { width: 220 },
+  hero: { gap: 6 },
 });
