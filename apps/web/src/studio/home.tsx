@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { AlbumGroup, HomeShelves, Title } from "./types";
 import { ArtistLine, Thumb } from "./ui";
 
@@ -135,9 +135,9 @@ function Shelf({
         <p>{lede}</p>
       </header>
       {titles.length === 0 ? <p className="empty">{empty}</p> : (
-        <div className="home-rail">
+        <Rail>
           {titles.map((item) => <TitleCard key={item.id} title={item} favorite={favoriteIds.includes(item.id)} onFavorite={onFavorite} />)}
-        </div>
+        </Rail>
       )}
     </section>
   );
@@ -164,12 +164,68 @@ function Albums({
             <h3>{album.name}</h3>
             <ArtistLine url={album.artistAvatarUrl}>{album.artistName}</ArtistLine>
           </header>
-          <div className="home-rail">
+          <Rail>
             {album.titles.map((title) => <TitleCard key={title.id} title={title} favorite={favoriteIds.includes(title.id)} onFavorite={onFavorite} />)}
-          </div>
+          </Rail>
         </section>
       ))}
     </section>
+  );
+}
+
+function Rail({ children }: { children: ReactNode }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ previous: false, next: false });
+
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!node) return;
+    const read = () => {
+      const previous = node.scrollLeft > 4;
+      const next = node.scrollLeft + node.clientWidth < node.scrollWidth - 4;
+      setEdges((current) => current.previous === previous && current.next === next ? current : { previous, next });
+    };
+    read();
+    node.addEventListener("scroll", read, { passive: true });
+    window.addEventListener("resize", read);
+    const observer = new ResizeObserver(read);
+    observer.observe(node);
+    return () => {
+      node.removeEventListener("scroll", read);
+      window.removeEventListener("resize", read);
+      observer.disconnect();
+    };
+  }, [children]);
+
+  function move(direction: -1 | 1) {
+    const node = scroller.current;
+    if (!node) return;
+    const distance = Math.max(180, node.clientWidth - 48);
+    node.scrollBy({ left: direction * distance, behavior: "smooth" });
+  }
+
+  return (
+    <div className="home-carousel">
+      {edges.previous && (
+        <button className="home-carousel-prev" type="button" aria-label="Titres précédents" onClick={() => move(-1)}>
+          <Chevron direction="left" />
+        </button>
+      )}
+      <div className="home-rail" ref={scroller}>{children}</div>
+      {edges.next && (
+        <button className="home-carousel-next" type="button" aria-label="Titres suivants" onClick={() => move(1)}>
+          <Chevron direction="right" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Chevron({ direction }: { direction: "left" | "right" }) {
+  return (
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+      <path fill="currentColor" d={direction === "left" ? "M14.5 6.5 9 12l5.5 5.5 1.4-1.4L11.8 12l4.1-4.1z" : "M9.5 6.5 15 12l-5.5 5.5-1.4-1.4 4.1-4.1-4.1-4.1z"} />
+    </svg>
   );
 }
 

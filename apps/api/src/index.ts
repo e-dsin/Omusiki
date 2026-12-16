@@ -457,7 +457,8 @@ app.delete("/api/playlists/:id/items/:titleId", requireViewer, async (req: Authe
 app.get("/api/search", async (req, res) => {
   const q = String(req.query.q || "").trim();
   if (!q) return res.json([]);
-  await trackEvent("search", { q });
+  const suggest = req.query.suggest === "1";
+  if (!suggest) await trackEvent("search", { q });
   const host = process.env.MEILI_HOST;
   if (host) {
     const response = await fetch(`${host}/indexes/titles/search`, {
@@ -466,13 +467,14 @@ app.get("/api/search", async (req, res) => {
         Authorization: `Bearer ${process.env.MEILI_MASTER_KEY ?? ""}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ q, filter: 'status = "APPROVED"' }),
+      body: JSON.stringify({ q, filter: 'status = "APPROVED"', ...(suggest ? { limit: 8 } : {}) }),
     });
     if (response.ok) {
       const data = (await response.json()) as { hits: Array<{ id: string }> };
       const ids = data.hits.map((hit) => hit.id);
       const titles = await prisma.title.findMany({ where: { id: { in: ids }, deletedAt: null, artist: { deletedAt: null } }, include: titleInclude });
-      const extra = await prisma.title.findMany({
+      const room = suggest ? Math.max(0, 8 - ids.length) : undefined;
+      const extra = room === 0 ? [] : await prisma.title.findMany({
         where: {
           status: "APPROVED",
           deletedAt: null,
@@ -481,6 +483,7 @@ app.get("/api/search", async (req, res) => {
           album: { contains: q, mode: "insensitive" },
         },
         include: titleInclude,
+        ...(room ? { take: room } : {}),
       });
       return res.json([...titles, ...extra].map(summarize));
     }
@@ -498,6 +501,7 @@ app.get("/api/search", async (req, res) => {
       ],
     },
     include: titleInclude,
+    ...(suggest ? { take: 8, orderBy: { name: "asc" as const } } : {}),
   });
   res.json(titles.map(summarize));
 });

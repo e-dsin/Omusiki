@@ -786,31 +786,37 @@ export function App() {
   } else if (page === "/deposit" && artist) {
     content = (
       <Page title="Déposer un titre" lede="Ajoutez la couverture, la bande-annonce et le contenu complet, puis soumettez-le. L'album est facultatif.">
-        <form className="panel form" onSubmit={createTitle} aria-busy={busy === "title"}>
-          <label>Titre<input name="name" placeholder="Nom du titre" required disabled={busy !== null} /></label>
-          <label>Genre<input name="genre" defaultValue="Makossa" disabled={busy !== null} /></label>
-          <label>Album<input name="album" placeholder="Facultatif" maxLength={80} disabled={busy !== null} /></label>
-          <label>Pays<input name="country" placeholder="Cameroun" disabled={busy !== null} /></label>
-          <label>
-            Accès
-            <select name="access" defaultValue="SUBSCRIPTION" disabled={busy !== null}>
-              <option value="FREE">Gratuit</option>
-              <option value="SUBSCRIPTION">Abonnement</option>
-              <option value="PURCHASE">Achat du titre</option>
-            </select>
-          </label>
-          <label>
-            Palier
-            <select name="priceTierId" disabled={busy !== null}>
-              <option value="">Sans palier</option>
-              {tiers.map((tier) => <option key={tier.id} value={tier.id}>{tier.name}</option>)}
-            </select>
-          </label>
-          <label>Couverture<input name="cover" type="file" accept="image/*" disabled={busy !== null} /></label>
-          <label>Bande-annonce<input name="trailer" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
-          <label>Contenu complet<input name="full" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
-          {upload && <UploadProgress kind={upload.kind} percent={upload.percent} />}
-          <BusyButton active={busy === "title"} locked={busy !== null} label="Soumettre" pendingLabel={upload ? `${uploadLabel(upload.kind)} ${upload.percent} %` : "Dépôt…"} />
+        <form className="form form-split" onSubmit={createTitle} aria-busy={busy === "title"}>
+          <section className="panel">
+            <h2>Informations</h2>
+            <label>Titre<input name="name" placeholder="Nom du titre" required disabled={busy !== null} /></label>
+            <label>Genre<input name="genre" defaultValue="Makossa" disabled={busy !== null} /></label>
+            <label>Album<input name="album" placeholder="Facultatif" maxLength={80} disabled={busy !== null} /></label>
+            <label>Pays<input name="country" placeholder="Cameroun" disabled={busy !== null} /></label>
+            <label>
+              Accès
+              <select name="access" defaultValue="SUBSCRIPTION" disabled={busy !== null}>
+                <option value="FREE">Gratuit</option>
+                <option value="SUBSCRIPTION">Abonnement</option>
+                <option value="PURCHASE">Achat du titre</option>
+              </select>
+            </label>
+            <label>
+              Palier
+              <select name="priceTierId" disabled={busy !== null}>
+                <option value="">Sans palier</option>
+                {tiers.map((tier) => <option key={tier.id} value={tier.id}>{tier.name}</option>)}
+              </select>
+            </label>
+          </section>
+          <section className="panel">
+            <h2>Fichiers</h2>
+            <label>Couverture<input name="cover" type="file" accept="image/*" disabled={busy !== null} /></label>
+            <label>Bande-annonce<input name="trailer" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
+            <label>Contenu complet<input name="full" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
+            {upload && <UploadProgress kind={upload.kind} percent={upload.percent} />}
+            <BusyButton active={busy === "title"} locked={busy !== null} label="Soumettre" pendingLabel={upload ? `${uploadLabel(upload.kind)} ${upload.percent} %` : "Dépôt…"} />
+          </section>
         </form>
       </Page>
     );
@@ -1177,44 +1183,50 @@ function TitleEditor({
 }) {
   const locked = busy !== null;
   return (
-    <form className="panel form" onSubmit={(event) => { event.preventDefault(); void onSave(title, new FormData(event.currentTarget)); }} aria-busy={busy === `save:${title.id}`}>
-      {title.coverUrl ? <img className="review-cover" src={title.coverUrl} alt="" /> : <p className="empty">Aucune couverture.</p>}
-      <label>Titre<input name="name" defaultValue={title.name} required maxLength={120} disabled={locked} /></label>
-      <label>Genre<input name="genre" defaultValue={title.genre} maxLength={40} disabled={locked} /></label>
-      <label>Album<input name="album" defaultValue={title.album || ""} placeholder="Facultatif" maxLength={80} disabled={locked} /></label>
-      <label>Pays<input name="country" defaultValue={title.country || ""} maxLength={40} disabled={locked} /></label>
-      <label>Description<textarea name="description" defaultValue={title.description || ""} maxLength={2000} placeholder="Le texte affiché sur la page du titre" disabled={locked} /></label>
-      <label>
-        Accès
-        <select name="access" defaultValue={title.access} disabled={locked}>
-          <option value="FREE">Gratuit</option>
-          <option value="SUBSCRIPTION">Abonnement</option>
-          <option value="PURCHASE">Achat du titre</option>
-        </select>
-      </label>
-      <label>
-        Palier
-        <select name="priceTierId" defaultValue={title.priceTierId || ""} disabled={locked}>
-          <option value="">Sans palier</option>
-          {tiers.map((tier) => <option key={tier.id} value={tier.id}>{tier.name}</option>)}
-        </select>
-      </label>
-      <label>Nouvelle couverture<input name="cover" type="file" accept="image/*" disabled={locked} /></label>
-      <label>Bande-annonce{title.hasTrailer ? " · déjà déposée" : ""}<input name="trailer" type="file" accept="audio/*,video/*" disabled={locked} /></label>
-      <label>Contenu complet{title.hasFull ? " · déjà déposé" : ""}<input name="full" type="file" accept="audio/*,video/*" disabled={locked} /></label>
-      {upload && <UploadProgress kind={upload.kind} percent={upload.percent} />}
-      <BusyButton active={busy === `save:${title.id}`} locked={locked} label="Enregistrer" pendingLabel={upload ? `${uploadLabel(upload.kind)} ${upload.percent} %` : "Enregistrement…"} />
-      <div className="actions">
-        {!title.deletedAt && (title.status === "DRAFT" || title.status === "REFUSED") && (
-          <BusyButton active={busy === `submit:${title.id}`} locked={locked} label="Soumettre" pendingLabel="Soumission…" type="button" className="ghost" onClick={() => onSubmit(title.id)} />
-        )}
-        {!title.deletedAt && (
-          <BusyButton active={busy === `withdraw:${title.id}`} locked={locked} label="Retirer" pendingLabel="Retrait…" type="button" className="ghost" onClick={() => onWithdraw(title.id, true)} />
-        )}
-        {title.deletedAt && (
-          <BusyButton active={busy === `restore:${title.id}`} locked={locked} label="Remettre" pendingLabel="Remise…" type="button" className="ghost" onClick={() => onWithdraw(title.id, false)} />
-        )}
-      </div>
+    <form className="form form-split" onSubmit={(event) => { event.preventDefault(); void onSave(title, new FormData(event.currentTarget)); }} aria-busy={busy === `save:${title.id}`}>
+      <section className="panel">
+        <h2>Informations</h2>
+        <label>Titre<input name="name" defaultValue={title.name} required maxLength={120} disabled={locked} /></label>
+        <label>Genre<input name="genre" defaultValue={title.genre} maxLength={40} disabled={locked} /></label>
+        <label>Album<input name="album" defaultValue={title.album || ""} placeholder="Facultatif" maxLength={80} disabled={locked} /></label>
+        <label>Pays<input name="country" defaultValue={title.country || ""} maxLength={40} disabled={locked} /></label>
+        <label>Description<textarea name="description" defaultValue={title.description || ""} maxLength={2000} placeholder="Le texte affiché sur la page du titre" disabled={locked} /></label>
+        <label>
+          Accès
+          <select name="access" defaultValue={title.access} disabled={locked}>
+            <option value="FREE">Gratuit</option>
+            <option value="SUBSCRIPTION">Abonnement</option>
+            <option value="PURCHASE">Achat du titre</option>
+          </select>
+        </label>
+        <label>
+          Palier
+          <select name="priceTierId" defaultValue={title.priceTierId || ""} disabled={locked}>
+            <option value="">Sans palier</option>
+            {tiers.map((tier) => <option key={tier.id} value={tier.id}>{tier.name}</option>)}
+          </select>
+        </label>
+      </section>
+      <section className="panel">
+        <h2>Fichiers</h2>
+        {title.coverUrl ? <img className="review-cover" src={title.coverUrl} alt="" /> : <p className="empty">Aucune couverture.</p>}
+        <label>Nouvelle couverture<input name="cover" type="file" accept="image/*" disabled={locked} /></label>
+        <label>Bande-annonce{title.hasTrailer ? " · déjà déposée" : ""}<input name="trailer" type="file" accept="audio/*,video/*" disabled={locked} /></label>
+        <label>Contenu complet{title.hasFull ? " · déjà déposé" : ""}<input name="full" type="file" accept="audio/*,video/*" disabled={locked} /></label>
+        {upload && <UploadProgress kind={upload.kind} percent={upload.percent} />}
+        <BusyButton active={busy === `save:${title.id}`} locked={locked} label="Enregistrer" pendingLabel={upload ? `${uploadLabel(upload.kind)} ${upload.percent} %` : "Enregistrement…"} />
+        <div className="actions">
+          {!title.deletedAt && (title.status === "DRAFT" || title.status === "REFUSED") && (
+            <BusyButton active={busy === `submit:${title.id}`} locked={locked} label="Soumettre" pendingLabel="Soumission…" type="button" className="ghost" onClick={() => onSubmit(title.id)} />
+          )}
+          {!title.deletedAt && (
+            <BusyButton active={busy === `withdraw:${title.id}`} locked={locked} label="Retirer" pendingLabel="Retrait…" type="button" className="ghost" onClick={() => onWithdraw(title.id, true)} />
+          )}
+          {title.deletedAt && (
+            <BusyButton active={busy === `restore:${title.id}`} locked={locked} label="Remettre" pendingLabel="Remise…" type="button" className="ghost" onClick={() => onWithdraw(title.id, false)} />
+          )}
+        </div>
+      </section>
     </form>
   );
 }

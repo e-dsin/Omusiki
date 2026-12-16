@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api } from "../api";
 import { Account } from "./account";
 import { Concerts } from "./concerts";
@@ -36,12 +36,44 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
   const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
   const [session, setSession] = useState<NowPlaying | null>(null);
   const [draft, setDraft] = useState(query);
+  const [suggestions, setSuggestions] = useState<Title[]>([]);
+  const [suggestQuery, setSuggestQuery] = useState("");
+  const [suggestFocus, setSuggestFocus] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const searchBox = useRef<HTMLFormElement>(null);
   const signOut = useRef(onSignOut);
   signOut.current = onSignOut;
 
   useEffect(() => {
     setDraft(query);
   }, [query]);
+
+  useEffect(() => {
+    const q = draft.trim();
+    if (!q) {
+      setSuggestions([]);
+      setSuggestQuery("");
+      setActiveIndex(-1);
+      return;
+    }
+    let cancel = false;
+    const timer = window.setTimeout(() => {
+      api<Title[]>(`/api/search?q=${encodeURIComponent(q)}&suggest=1`).then((rows) => {
+        if (cancel) return;
+        setSuggestions(rows);
+        setSuggestQuery(q);
+        setActiveIndex(-1);
+      }).catch(() => {
+        if (cancel) return;
+        setSuggestions([]);
+        setSuggestQuery(q);
+      });
+    }, 180);
+    return () => {
+      cancel = true;
+      window.clearTimeout(timer);
+    };
+  }, [draft]);
 
   useEffect(() => {
     if (shared) window.location.replace(`/titre/${encodeURIComponent(shared)}?lecture=bande-annonce`);
@@ -69,6 +101,7 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
       if (cancel || error instanceof TypeError) return;
       signOut.current();
     });
+    if (path === "/recherche" && query) setTitles(null);
     const request = path === "/recherche" && query
       ? api<Title[]>(`/api/search?q=${encodeURIComponent(query)}`)
       : api<Title[]>("/api/titles");
@@ -98,7 +131,42 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
   function search(event: FormEvent) {
     event.preventDefault();
     const next = draft.trim();
+    setSuggestFocus(false);
     navigate(next ? `/recherche?q=${encodeURIComponent(next)}` : "/");
+  }
+
+  const suggestionQuery = draft.trim();
+  const suggestionsReady = suggestQuery === suggestionQuery;
+  const shownSuggestions = (suggestionsReady ? suggestions : suggestions.filter((title) => matchesSuggestion(title, suggestionQuery)))
+    .slice()
+    .sort((a, b) => suggestionRank(a, suggestionQuery) - suggestionRank(b, suggestionQuery))
+    .slice(0, 8);
+  const suggestionsOpen = suggestFocus && suggestionQuery.length > 0;
+  const highlighted = activeIndex >= 0 && activeIndex < shownSuggestions.length ? activeIndex : -1;
+
+  function onSearchKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Escape") {
+      setSuggestFocus(false);
+      setActiveIndex(-1);
+      return;
+    }
+    if (!suggestionsOpen) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveIndex((index) => Math.min(index + 1, shownSuggestions.length - 1));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveIndex((index) => Math.max(index - 1, -1));
+    } else if (event.key === "Enter" && highlighted >= 0) {
+      event.preventDefault();
+      openSuggestion(shownSuggestions[highlighted]);
+    }
+  }
+
+  function openSuggestion(title: Title) {
+    setSuggestFocus(false);
+    setActiveIndex(-1);
+    navigate(`/titre/${encodeURIComponent(title.id)}`);
   }
 
   const initial = (viewer?.name || viewer?.email || "?").trim().charAt(0).toUpperCase();
@@ -153,11 +221,67 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
           <span className="mark" aria-hidden="true">Ô</span>
           <strong>Ô musiki</strong>
         </a>
-        <form className="yt-search" onSubmit={search} role="search">
-          <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Rechercher" aria-label="Recherche" />
+        <form
+          className="yt-search"
+          onSubmit={search}
+          role="search"
+          ref={searchBox}
+          onBlur={(event) => {
+            if (event.relatedTarget instanceof Node && searchBox.current?.contains(event.relatedTarget)) return;
+            setSuggestFocus(false);
+          }}
+        >
+          <input
+            value={draft}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setSuggestFocus(true);
+              setActiveIndex(-1);
+            }}
+            onFocus={() => setSuggestFocus(true)}
+            onMouseDown={() => setSuggestFocus(true)}
+            onKeyDown={onSearchKey}
+            placeholder="Rechercher"
+            aria-label="Recherche"
+            aria-autocomplete="list"
+            aria-expanded={suggestionsOpen}
+            aria-controls="search-suggest"
+            aria-activedescendant={highlighted >= 0 ? `suggest-${shownSuggestions[highlighted].id}` : undefined}
+            autoComplete="off"
+          />
           <button type="submit" aria-label="Rechercher">
             <Icon name="search" />
           </button>
+          {suggestionsOpen && (
+            <ul id="search-suggest" className="suggest" role="listbox" aria-label="Suggestions" onMouseDown={(event) => event.preventDefault()}>
+              {!suggestionsReady && shownSuggestions.length === 0 && <li className="suggest-status">Recherche…</li>}
+              {suggestionsReady && shownSuggestions.length === 0 && <li className="suggest-status">Aucun titre correspondant.</li>}
+              {shownSuggestions.map((title, index) => (
+                <li key={title.id} role="presentation">
+                  <a
+                    id={`suggest-${title.id}`}
+                    role="option"
+                    aria-selected={index === highlighted}
+                    className={index === highlighted ? "is-active" : undefined}
+                    href={`/titre/${encodeURIComponent(title.id)}`}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => {
+                      setSuggestFocus(false);
+                      setActiveIndex(-1);
+                    }}
+                  >
+                    <span className="suggest-cover">
+                      {title.coverUrl ? <img src={title.coverUrl} alt="" /> : <span aria-hidden="true">Ô</span>}
+                    </span>
+                    <span className="suggest-copy">
+                      <strong>{title.name}</strong>
+                      <small>{suggestionMeta(title)}</small>
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
         </form>
         <a className="yt-avatar" href="/compte" aria-label="Compte">{initial}</a>
       </header>
@@ -183,6 +307,26 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
       </nav>
     </div>
   );
+}
+
+function matchesSuggestion(title: Title, query: string) {
+  const needle = query.toLocaleLowerCase("fr-FR");
+  if (!needle) return false;
+  return [title.name, title.artistName, title.genre, title.album || ""].some((value) => value.toLocaleLowerCase("fr-FR").includes(needle));
+}
+
+function suggestionRank(title: Title, query: string) {
+  const needle = query.toLocaleLowerCase("fr-FR");
+  const name = title.name.toLocaleLowerCase("fr-FR");
+  if (name.startsWith(needle)) return 0;
+  if (name.includes(needle)) return 1;
+  if (title.artistName.toLocaleLowerCase("fr-FR").startsWith(needle)) return 2;
+  if ((title.album || "").toLocaleLowerCase("fr-FR").includes(needle)) return 3;
+  return 4;
+}
+
+function suggestionMeta(title: Title) {
+  return [title.artistName, title.album || title.genre].filter(Boolean).join(" · ");
 }
 
 function current(href: string, path: string) {
