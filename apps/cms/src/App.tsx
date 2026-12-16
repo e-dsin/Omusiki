@@ -107,7 +107,8 @@ export function App() {
       : viewer.role === "ARTIST"
         ? ["/", "/titles", "/deposit", "/concerts", "/wallet", "/account"]
         : ["/"];
-    if (!allowed.includes(page)) location.hash = "#/";
+    const editing = viewer.role === "ARTIST" && page.startsWith("/titles/");
+    if (!editing && !allowed.includes(page)) location.hash = "#/";
   }, [viewer, page]);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
@@ -367,6 +368,74 @@ export function App() {
     }
   }
 
+  async function saveTitle(title: Title, form: FormData) {
+    if (busy) return;
+    setBusy(`save:${title.id}`);
+    setMessage("");
+    try {
+      const saved = await api<Title>(`/api/studio/titles/${title.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: form.get("name"),
+          genre: form.get("genre"),
+          album: form.get("album") || null,
+          country: form.get("country"),
+          description: form.get("description"),
+          access: form.get("access"),
+          priceTierId: form.get("priceTierId") || null,
+        }),
+      });
+      const trailer = form.get("trailer") as File | null;
+      const full = form.get("full") as File | null;
+      await uploadCover(title.id, form.get("cover") as File | null);
+      await uploadKind(title.id, "trailer", trailer);
+      await uploadKind(title.id, "full", full);
+      const replaced = Boolean((trailer && trailer.size) || (full && full.size));
+      if (replaced && title.status === "APPROVED" && !title.deletedAt) {
+        await api(`/api/studio/titles/${title.id}/submit`, { method: "POST", body: JSON.stringify({ resubmit: true }) });
+        setMessage(`« ${saved.name} » mis à jour. Le nouveau fichier est soumis à validation.`);
+      } else {
+        setMessage(`« ${saved.name} » mis à jour.`);
+      }
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Enregistrement impossible");
+    } finally {
+      setUpload(null);
+      setBusy(null);
+    }
+  }
+
+  async function submitTitle(id: string) {
+    if (busy) return;
+    setBusy(`submit:${id}`);
+    setMessage("");
+    try {
+      await api(`/api/studio/titles/${id}/submit`, { method: "POST" });
+      setMessage("Titre soumis");
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Soumission impossible");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function withdrawTitle(id: string, deleted: boolean) {
+    if (busy) return;
+    setBusy(`${deleted ? "withdraw" : "restore"}:${id}`);
+    setMessage("");
+    try {
+      await api(`/api/studio/titles/${id}/deletion`, { method: "POST", body: JSON.stringify({ deleted }) });
+      setMessage(deleted ? "Titre retiré de votre catalogue" : "Titre remis dans votre catalogue");
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Mise à jour impossible");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function removeTitle(id: string, deleted: boolean) {
     if (busy) return;
     setBusy(`${deleted ? "remove" : "restore"}:${id}`);
@@ -609,11 +678,24 @@ export function App() {
 
   let content: ReactNode = null;
   const pending = activeTitles.filter((title) => title.status === "SUBMITTED");
-  if (page === "/titles" && (admin || artist)) {
+  const editingId = artist && page.startsWith("/titles/") ? decodeURIComponent(page.slice("/titles/".length).split("/")[0] || "") : "";
+  const editing = editingId ? titles.find((title) => title.id === editingId) : undefined;
+  if (editingId) {
+    content = editing ? (
+      <Page title={editing.name} lede="Modifiez les informations, la couverture ou les fichiers. Un nouveau fichier sur un titre déjà validé repart en validation.">
+        <p><a href="#/titles">← Titres</a></p>
+        <TitleEditor key={`${editing.id}:${editing.status}:${editing.coverUrl || ""}:${editing.deletedAt || ""}`} title={editing} tiers={tiers} busy={busy} upload={upload} onSave={saveTitle} onSubmit={submitTitle} onWithdraw={withdrawTitle} />
+      </Page>
+    ) : (
+      <Page title="Titre introuvable" lede="Ce titre ne fait pas partie de votre catalogue.">
+        <a className="ghost" href="#/titles">Retour aux titres</a>
+      </Page>
+    );
+  } else if (page === "/titles" && (admin || artist)) {
     content = (
-      <Page title="Titres" lede={admin ? "Le catalogue complet, avec les dépôts qui attendent une décision. Ouvrez un dépôt pour écouter le fichier avant de le valider ou de le refuser." : "Les titres que vous avez déposés."}>
+      <Page title="Titres" lede={admin ? "Le catalogue complet, avec les dépôts qui attendent une décision. Ouvrez un dépôt pour écouter le fichier avant de le valider ou de le refuser." : "Consultez vos titres, modifiez-les, soumettez-les ou retirez-les du catalogue."}>
         {admin && review && <ReviewPanel review={review} busy={busy} onClose={() => setReview(null)} onDecide={decide} />}
-        <TitleTable titles={titles} admin={admin} busy={busy} onDecide={decide} onReview={admin ? openReview : undefined} onRemove={admin ? removeTitle : undefined} />
+        <TitleTable titles={titles} admin={admin} busy={busy} onDecide={decide} onReview={admin ? openReview : undefined} onRemove={admin ? removeTitle : undefined} onEdit={artist ? (id) => { location.hash = `#/titles/${id}`; } : undefined} onSubmit={artist ? submitTitle : undefined} onWithdraw={artist ? withdrawTitle : undefined} />
       </Page>
     );
   } else if (page === "/artists" && admin) {
@@ -786,7 +868,7 @@ export function App() {
           </Block>
         )}
         <Block title={admin ? "Catalogue récent" : "Vos titres"}>
-          <TitleTable titles={(admin ? titles : activeTitles).slice(0, 8)} admin={admin} busy={busy} onDecide={decide} onReview={admin ? openReview : undefined} onRemove={admin ? removeTitle : undefined} />
+          <TitleTable titles={(admin ? titles : activeTitles).slice(0, 8)} admin={admin} busy={busy} onDecide={decide} onReview={admin ? openReview : undefined} onRemove={admin ? removeTitle : undefined} onEdit={artist ? (id) => { location.hash = `#/titles/${id}`; } : undefined} onSubmit={artist ? submitTitle : undefined} onWithdraw={artist ? withdrawTitle : undefined} />
         </Block>
       </Page>
     );
@@ -804,7 +886,7 @@ export function App() {
         </a>
         <nav>
           {nav.map(([id, label]) => (
-            <a key={id} href={`#${id}`} className={page === id ? "active" : undefined}>{label}</a>
+            <a key={id} href={`#${id}`} className={page === id || (id === "/titles" && page.startsWith("/titles/")) ? "active" : undefined}>{label}</a>
           ))}
         </nav>
         <div className="who">
@@ -1076,7 +1158,68 @@ function mediaPlaybackId(media: TitleMedia) {
   return fromUrl?.[1] ?? null;
 }
 
-function TitleTable({ titles, admin, busy, onDecide, onReview, onRemove }: { titles: Title[]; admin: boolean; busy: string | null; onDecide: (id: string, status: "APPROVED" | "REFUSED") => void; onReview?: (id: string) => void; onRemove?: (id: string, deleted: boolean) => void }) {
+function TitleEditor({
+  title,
+  tiers,
+  busy,
+  upload,
+  onSave,
+  onSubmit,
+  onWithdraw,
+}: {
+  title: Title;
+  tiers: Tier[];
+  busy: string | null;
+  upload: { kind: "cover" | "trailer" | "full"; percent: number } | null;
+  onSave: (title: Title, form: FormData) => Promise<void>;
+  onSubmit: (id: string) => void;
+  onWithdraw: (id: string, deleted: boolean) => void;
+}) {
+  const locked = busy !== null;
+  return (
+    <form className="panel form" onSubmit={(event) => { event.preventDefault(); void onSave(title, new FormData(event.currentTarget)); }} aria-busy={busy === `save:${title.id}`}>
+      {title.coverUrl ? <img className="review-cover" src={title.coverUrl} alt="" /> : <p className="empty">Aucune couverture.</p>}
+      <label>Titre<input name="name" defaultValue={title.name} required maxLength={120} disabled={locked} /></label>
+      <label>Genre<input name="genre" defaultValue={title.genre} maxLength={40} disabled={locked} /></label>
+      <label>Album<input name="album" defaultValue={title.album || ""} placeholder="Facultatif" maxLength={80} disabled={locked} /></label>
+      <label>Pays<input name="country" defaultValue={title.country || ""} maxLength={40} disabled={locked} /></label>
+      <label>Description<textarea name="description" defaultValue={title.description || ""} maxLength={2000} placeholder="Le texte affiché sur la page du titre" disabled={locked} /></label>
+      <label>
+        Accès
+        <select name="access" defaultValue={title.access} disabled={locked}>
+          <option value="FREE">Gratuit</option>
+          <option value="SUBSCRIPTION">Abonnement</option>
+          <option value="PURCHASE">Achat du titre</option>
+        </select>
+      </label>
+      <label>
+        Palier
+        <select name="priceTierId" defaultValue={title.priceTierId || ""} disabled={locked}>
+          <option value="">Sans palier</option>
+          {tiers.map((tier) => <option key={tier.id} value={tier.id}>{tier.name}</option>)}
+        </select>
+      </label>
+      <label>Nouvelle couverture<input name="cover" type="file" accept="image/*" disabled={locked} /></label>
+      <label>Bande-annonce{title.hasTrailer ? " · déjà déposée" : ""}<input name="trailer" type="file" accept="audio/*,video/*" disabled={locked} /></label>
+      <label>Contenu complet{title.hasFull ? " · déjà déposé" : ""}<input name="full" type="file" accept="audio/*,video/*" disabled={locked} /></label>
+      {upload && <UploadProgress kind={upload.kind} percent={upload.percent} />}
+      <BusyButton active={busy === `save:${title.id}`} locked={locked} label="Enregistrer" pendingLabel={upload ? `${uploadLabel(upload.kind)} ${upload.percent} %` : "Enregistrement…"} />
+      <div className="actions">
+        {!title.deletedAt && (title.status === "DRAFT" || title.status === "REFUSED") && (
+          <BusyButton active={busy === `submit:${title.id}`} locked={locked} label="Soumettre" pendingLabel="Soumission…" type="button" className="ghost" onClick={() => onSubmit(title.id)} />
+        )}
+        {!title.deletedAt && (
+          <BusyButton active={busy === `withdraw:${title.id}`} locked={locked} label="Retirer" pendingLabel="Retrait…" type="button" className="ghost" onClick={() => onWithdraw(title.id, true)} />
+        )}
+        {title.deletedAt && (
+          <BusyButton active={busy === `restore:${title.id}`} locked={locked} label="Remettre" pendingLabel="Remise…" type="button" className="ghost" onClick={() => onWithdraw(title.id, false)} />
+        )}
+      </div>
+    </form>
+  );
+}
+
+function TitleTable({ titles, admin, busy, onDecide, onReview, onRemove, onEdit, onSubmit, onWithdraw }: { titles: Title[]; admin: boolean; busy: string | null; onDecide: (id: string, status: "APPROVED" | "REFUSED") => void; onReview?: (id: string) => void; onRemove?: (id: string, deleted: boolean) => void; onEdit?: (id: string) => void; onSubmit?: (id: string) => void; onWithdraw?: (id: string, deleted: boolean) => void }) {
   if (titles.length === 0) return <p className="empty">Aucun titre dans cette vue.</p>;
   return (
     <div className="table-wrap">
@@ -1089,7 +1232,7 @@ function TitleTable({ titles, admin, busy, onDecide, onReview, onRemove }: { tit
             <th>Album</th>
             <th>Accès</th>
             <th>Statut</th>
-            {admin && <th></th>}
+            {(admin || onEdit) && <th></th>}
           </tr>
         </thead>
         <tbody>
@@ -1101,12 +1244,24 @@ function TitleTable({ titles, admin, busy, onDecide, onReview, onRemove }: { tit
               <td>{title.album || "—"}</td>
               <td>{accessLabel(title.access)}</td>
               <td><span className={`badge ${title.deletedAt ? "deleted" : title.status.toLowerCase()}`}>{title.deletedAt ? "Supprimé" : statusLabel(title.status)}</span></td>
-              {admin && (
+              {(admin || onEdit) && (
                 <td className="actions">
+                  {onEdit && (
+                    <BusyButton active={false} locked={busy !== null} label="Modifier" pendingLabel="Modifier" type="button" className="ghost" onClick={() => onEdit(title.id)} />
+                  )}
+                  {onSubmit && !title.deletedAt && (title.status === "DRAFT" || title.status === "REFUSED") && (
+                    <BusyButton active={busy === `submit:${title.id}`} locked={busy !== null} label="Soumettre" pendingLabel="Soumission…" type="button" onClick={() => onSubmit(title.id)} />
+                  )}
+                  {onWithdraw && !title.deletedAt && (
+                    <BusyButton active={busy === `withdraw:${title.id}`} locked={busy !== null} label="Retirer" pendingLabel="Retrait…" type="button" className="ghost" onClick={() => onWithdraw(title.id, true)} />
+                  )}
+                  {onWithdraw && title.deletedAt && (
+                    <BusyButton active={busy === `restore:${title.id}`} locked={busy !== null} label="Remettre" pendingLabel="Remise…" type="button" onClick={() => onWithdraw(title.id, false)} />
+                  )}
                   {onReview && (
                     <BusyButton active={busy === `review:${title.id}`} locked={busy !== null} label="Voir" pendingLabel="Ouverture…" type="button" className="ghost" onClick={() => onReview(title.id)} />
                   )}
-                  {!title.deletedAt && title.status === "SUBMITTED" && (
+                  {admin && !title.deletedAt && title.status === "SUBMITTED" && (
                     <>
                       <BusyButton active={busy === `decide:${title.id}:APPROVED`} locked={busy !== null} label="Valider" pendingLabel="Validation…" type="button" onClick={() => onDecide(title.id, "APPROVED")} />
                       <BusyButton active={busy === `decide:${title.id}:REFUSED`} locked={busy !== null} label="Refuser" pendingLabel="Refus…" type="button" className="ghost" onClick={() => onDecide(title.id, "REFUSED")} />

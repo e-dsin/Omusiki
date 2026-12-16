@@ -617,21 +617,81 @@ app.post("/api/studio/titles/:id/submit", requireViewer, requireRole("ARTIST"), 
   if (!existing || existing.deletedAt || (req.viewer!.role !== "ADMIN" && existing.artist.userId !== req.viewer!.id)) {
     return res.status(404).json({ message: "Not found" });
   }
+  if (existing.status === "APPROVED" && req.body?.resubmit !== true) {
+    return res.status(409).json({ message: "Ce titre est déjà validé" });
+  }
   const title = await prisma.title.update({
     where: { id: existing.id },
     data: { status: "SUBMITTED" },
   });
+  if (existing.status === "APPROVED") {
+    await cacheDel("titles:approved").catch(() => undefined);
+    await unindexTitle(title.id).catch(() => undefined);
+  }
   res.json(title);
+});
+
+app.patch("/api/studio/titles/:id", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
+  const existing = await prisma.title.findUnique({ where: { id: req.params.id }, include: titleInclude });
+  if (!existing || existing.artist.userId !== req.viewer!.id || existing.artist.deletedAt) {
+    return res.status(404).json({ message: "Not found" });
+  }
+  const name = String(req.body.name ?? existing.name).trim().slice(0, 120);
+  if (!name) return res.status(400).json({ message: "Le nom du titre est requis." });
+  const genre = String(req.body.genre ?? existing.genre).trim().slice(0, 40) || existing.genre;
+  const access = req.body.access === "FREE" || req.body.access === "SUBSCRIPTION" || req.body.access === "PURCHASE"
+    ? req.body.access as AccessMode
+    : existing.access;
+  let priceTierId = existing.priceTierId;
+  if ("priceTierId" in (req.body ?? {})) {
+    const tierId = String(req.body.priceTierId || "");
+    if (!tierId) priceTierId = null;
+    else {
+      const tier = await prisma.priceTier.findUnique({ where: { id: tierId } });
+      if (!tier) return res.status(400).json({ message: "Palier inconnu." });
+      priceTierId = tier.id;
+    }
+  }
+  const title = await prisma.title.update({
+    where: { id: existing.id },
+    data: {
+      name,
+      genre,
+      album: "album" in (req.body ?? {}) ? readAlbum(req.body.album) : existing.album,
+      country: "country" in (req.body ?? {}) ? (String(req.body.country || "").trim().slice(0, 40) || null) : existing.country,
+      description: "description" in (req.body ?? {}) ? (String(req.body.description || "").trim().slice(0, 2000) || null) : existing.description,
+      access,
+      priceTierId,
+    },
+    include: titleInclude,
+  });
+  if (title.status === "APPROVED" && !title.deletedAt) await publishTitle(title);
+  res.json(presentStudio(title));
+});
+
+app.post("/api/studio/titles/:id/deletion", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
+  const existing = await prisma.title.findUnique({ where: { id: req.params.id }, include: titleInclude });
+  if (!existing || existing.artist.userId !== req.viewer!.id) return res.status(404).json({ message: "Not found" });
+  const remove = req.body.deleted !== false;
+  const title = await prisma.title.update({
+    where: { id: existing.id },
+    data: { deletedAt: remove ? existing.deletedAt ?? new Date() : null },
+    include: titleInclude,
+  });
+  await cacheDel("titles:approved").catch(() => undefined);
+  if (remove) await unindexTitle(title.id).catch(() => undefined);
+  else if (title.status === "APPROVED") await publishTitle(title);
+  res.json(presentStudio(title));
 });
 
 app.get("/api/studio/titles", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
   const artist = await prisma.artist.findUnique({ where: { userId: req.viewer!.id } });
   const titles = await prisma.title.findMany({
-    where: req.viewer!.role === "ADMIN" ? {} : { artistId: artist?.id, deletedAt: null },
+    where: req.viewer!.role === "ADMIN" ? {} : { artistId: artist?.id },
     include: titleInclude,
     orderBy: { updatedAt: "desc" },
   });
-  res.json(titles.map((title) => ({ ...summarize(title), description: title.description, deletedAt: title.deletedAt })));
+  res.json(titles.map(presentStudio));
 });
 
 app.get("/api/admin/titles/:id/preview", requireViewer, requireRole("ADMIN"), async (req, res) => {
@@ -649,6 +709,42 @@ app.get("/api/admin/titles/:id/preview", requireViewer, requireRole("ADMIN"), as
     full,
   });
 });
+
+function presentStudio(title: Parameters<typeof summarize>[0] & {
+  description: string | null;
+  deletedAt: Date | null;
+  priceTierId: string | null;
+  fullPlaybackId: string | null;
+}) {
+  return {
+    ...summarize(title),
+    description: title.description,
+    deletedAt: title.deletedAt,
+    priceTierId: title.priceTierId,
+    hasFull: Boolean(title.fullPlaybackId),
+  };
+}
+
+async function publishTitle(title: {
+  id: string;
+  name: string;
+  genre: string;
+  album: string | null;
+  country: string | null;
+  status: string;
+  artist: { user: { name: string } };
+}) {
+  await cacheDel("titles:approved");
+  await indexTitle({
+    id: title.id,
+    name: title.name,
+    genre: title.genre,
+    album: title.album,
+    country: title.country,
+    artistName: title.artist.user.name,
+    status: title.status,
+  }).catch(() => undefined);
+}
 
 async function previewPlayback(playbackId: string | null) {
   if (!playbackId) return { playbackId: null, hlsUrl: null, token: null, audio: false };
