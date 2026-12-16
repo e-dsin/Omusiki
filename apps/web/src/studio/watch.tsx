@@ -1,49 +1,45 @@
-import { useEffect, useState } from "react";
-import MuxPlayer from "@mux/mux-player-react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
-import type { Playback, Title } from "./types";
-import { ShareLinks, Spinner, Thumb, accessLabel } from "./ui";
+import type { Library, NowPlaying, Playback, PlaylistSummary, Title } from "./types";
+import { ArtistLine, ShareLinks, Spinner, Thumb, accessLabel } from "./ui";
 
-function muxPlaybackId(playback: Playback) {
-  const explicit = playback.playbackId?.trim();
-  if (explicit && !explicit.startsWith("http")) return explicit;
-  const fromUrl = playback.hlsUrl?.match(/stream\.mux\.com\/([^./?]+)/);
-  return fromUrl?.[1] ?? null;
-}
-
-export function Watch({ id, catalog }: { id: string; catalog: Title[] }) {
+export function Watch({
+  id,
+  catalog,
+  session,
+  onSession,
+  onFavorite,
+}: {
+  id: string;
+  catalog: Title[];
+  session: NowPlaying | null;
+  onSession: (session: NowPlaying) => void;
+  onFavorite: () => void;
+}) {
   const [title, setTitle] = useState<Title | null>(catalog.find((item) => item.id === id) || null);
-  const [playback, setPlayback] = useState<Playback | null>(null);
+  const [favorite, setFavorite] = useState<boolean | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [shareOpen, setShareOpen] = useState(false);
+  const [listsOpen, setListsOpen] = useState(false);
+  const [lists, setLists] = useState<PlaylistSummary[] | null>(null);
+  const [listName, setListName] = useState("");
   const related = catalog.filter((item) => item.id !== id).slice(0, 8);
-  const playbackId = playback ? muxPlaybackId(playback) : null;
-  const [publicStream, setPublicStream] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    if (!playbackId || !playback?.token) {
-      setPublicStream(playbackId ? true : null);
-      return;
-    }
-    let cancel = false;
-    setPublicStream(null);
-    fetch(`https://stream.mux.com/${playbackId}.m3u8`)
-      .then((response) => {
-        if (!cancel) setPublicStream(response.ok);
-      })
-      .catch(() => {
-        if (!cancel) setPublicStream(false);
-      });
-    return () => {
-      cancel = true;
-    };
-  }, [playbackId, playback?.token]);
+  const playingHere = session?.title.id === id;
+  const videoHere = playingHere && session?.playback.audio !== true;
+  const starred = favorite ?? Boolean(title?.favorite);
 
   useEffect(() => {
     let cancel = false;
+    setFavorite(null);
+    setLists(null);
+    setListsOpen(false);
+    setShareOpen(false);
+    setMessage("");
     api<Title>(`/api/titles/${encodeURIComponent(id)}`).then((next) => {
-      if (!cancel) setTitle(next);
+      if (cancel) return;
+      setTitle(next);
+      setFavorite(Boolean(next.favorite));
     }).catch(() => undefined);
     return () => {
       cancel = true;
@@ -52,7 +48,7 @@ export function Watch({ id, catalog }: { id: string; catalog: Title[] }) {
 
   useEffect(() => {
     const lecture = new URLSearchParams(window.location.search).get("lecture");
-    if (lecture === "bande-annonce") play("trailer");
+    if (lecture === "bande-annonce") void play("trailer");
   }, [id]);
 
   async function play(kind: "trailer" | "full") {
@@ -61,13 +57,17 @@ export function Watch({ id, catalog }: { id: string; catalog: Title[] }) {
     setMessage("");
     try {
       const next = await api<Playback>(`/api/titles/${encodeURIComponent(id)}/playback?kind=${kind}`);
-      setPlayback(next);
-      if (!next.hlsUrl) setMessage(kind === "trailer" ? "Bande-annonce pas encore disponible." : "Le fichier n'est pas encore disponible.");
-      if (kind === "full" && next.hlsUrl) {
+      if (!next.hlsUrl) {
+        setMessage(kind === "trailer" ? "Bande-annonce pas encore disponible." : "Le fichier n'est pas encore disponible.");
+        return;
+      }
+      const current = title || catalog.find((item) => item.id === id) || await api<Title>(`/api/titles/${encodeURIComponent(id)}`);
+      setTitle(current);
+      onSession({ title: current, kind, playback: next });
+      if (kind === "full") {
         api(`/api/titles/${encodeURIComponent(id)}/plays`, { method: "POST", body: JSON.stringify({ secondsHeard: 0 }) }).catch(() => undefined);
       }
     } catch (error) {
-      setPlayback(null);
       setMessage(error instanceof Error ? error.message : "Lecture impossible");
     } finally {
       setPending(null);
@@ -89,38 +89,96 @@ export function Watch({ id, catalog }: { id: string; catalog: Title[] }) {
     setShareOpen((open) => !open);
   }
 
+  async function toggleFavorite() {
+    if (!title || pending) return;
+    setPending("favorite");
+    setMessage("");
+    try {
+      if (starred) {
+        await api(`/api/favorites/${encodeURIComponent(title.id)}`, { method: "DELETE" });
+        setFavorite(false);
+      } else {
+        await api(`/api/favorites/${encodeURIComponent(title.id)}`, { method: "POST", body: "{}" });
+        setFavorite(true);
+      }
+      onFavorite();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Favori impossible");
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function openLists() {
+    setListsOpen((open) => !open);
+    if (lists) return;
+    try {
+      const library = await api<Library>("/api/library");
+      setLists(library.playlists);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Listes indisponibles");
+    }
+  }
+
+  async function addTo(list: PlaylistSummary) {
+    if (!title || pending) return;
+    setPending("list");
+    setMessage("");
+    try {
+      await api(`/api/playlists/${encodeURIComponent(list.id)}/items`, {
+        method: "POST",
+        body: JSON.stringify({ titleId: title.id }),
+      });
+      setMessage(`Ajouté à « ${list.name} ».`);
+      setListsOpen(false);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Ajout impossible");
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function createList(event: FormEvent) {
+    event.preventDefault();
+    const next = listName.trim();
+    if (!title || !next || pending) return;
+    setPending("list");
+    setMessage("");
+    try {
+      const created = await api<PlaylistSummary>("/api/playlists", { method: "POST", body: JSON.stringify({ name: next }) });
+      await api(`/api/playlists/${encodeURIComponent(created.id)}/items`, {
+        method: "POST",
+        body: JSON.stringify({ titleId: title.id }),
+      });
+      setListName("");
+      setLists((current) => [{ ...created, count: 1 }, ...(current || [])]);
+      setMessage(`Ajouté à « ${created.name} ».`);
+      setListsOpen(false);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Création impossible");
+    } finally {
+      setPending(null);
+    }
+  }
+
   return (
     <div className="yt-watch">
       <section>
-        <div className="yt-stage">
-          {playbackId && publicStream !== null ? (
-            <MuxPlayer
-              playbackId={playbackId}
-              tokens={playback?.token && publicStream === false ? { playback: playback.token } : undefined}
-              streamType="on-demand"
-              autoPlay
-              accentColor="#e254d4"
-              metadataVideoId={title?.id}
-              metadataVideoTitle={title?.name}
-              title={title?.name}
-            />
-          ) : playback?.hlsUrl?.includes(".m3u8") ? (
-            <video src={playback.hlsUrl} controls autoPlay />
-          ) : playback?.hlsUrl ? (
-            <audio src={playback.hlsUrl} controls autoPlay />
-          ) : title ? (
-            <Thumb title={title} />
-          ) : null}
+        <div className="yt-stage" {...(videoHere ? { "data-player-slot": "" } : {})}>
+          {videoHere || !title ? null : <Thumb title={title} />}
         </div>
         {title ? (
           <>
             <h1>{title.name}</h1>
             <p className="yt-byline">
-              {title.artistName}
-              {title.genre ? ` · ${title.genre}` : ""}
-              {title.country ? ` · ${title.country}` : ""}
-              {typeof title.stats?.plays === "number" ? ` · ${title.stats.plays} lecture${title.stats.plays > 1 ? "s" : ""}` : ""}
-              {` · ${accessLabel(title.access)}`}
+              <ArtistLine url={title.artistAvatarUrl}>{[
+                title.artistName,
+                title.genre,
+                title.album,
+                title.country,
+                typeof title.stats?.plays === "number" ? `${title.stats.plays} lecture${title.stats.plays > 1 ? "s" : ""}` : "",
+                accessLabel(title.access),
+              ].filter(Boolean).join(" · ")}</ArtistLine>
             </p>
             {title.description && <p className="yt-description">{title.description}</p>}
           </>
@@ -137,8 +195,25 @@ export function Watch({ id, catalog }: { id: string; catalog: Title[] }) {
             {pending === "full" && <Spinner />}
             {pending === "full" ? "Lecture…" : "Écouter"}
           </button>
+          <button className={starred ? "ghost star-button is-on" : "ghost star-button"} type="button" disabled={pending !== null || !title} aria-pressed={starred} onClick={toggleFavorite}>
+            {pending === "favorite" && <Spinner />}
+            {starred ? "★ Favori" : "☆ Favori"}
+          </button>
+          <button className="ghost" type="button" disabled={pending !== null || !title} onClick={openLists}>Ajouter à une liste</button>
           <button className="ghost" type="button" disabled={pending !== null || !title} onClick={share}>Partager</button>
         </div>
+        {listsOpen && (
+          <div className="yt-lists">
+            <form onSubmit={createList}>
+              <input value={listName} onChange={(event) => setListName(event.target.value)} maxLength={60} placeholder="Nouvelle liste" disabled={pending !== null} />
+              <button className="primary" type="submit" disabled={pending !== null || !listName.trim()}>Créer et ajouter</button>
+            </form>
+            {lists && lists.length === 0 && <p className="empty">Aucune liste pour le moment.</p>}
+            {lists?.map((list) => (
+              <button key={list.id} className="ghost" type="button" disabled={pending !== null} onClick={() => addTo(list)}>{list.name}</button>
+            ))}
+          </div>
+        )}
         {shareOpen && title && <ShareLinks title={title} />}
       </section>
       <aside className="yt-related" aria-label="À suivre">
@@ -149,7 +224,7 @@ export function Watch({ id, catalog }: { id: string; catalog: Title[] }) {
             <Thumb title={item} />
             <div>
               <strong>{item.name}</strong>
-              <span>{item.artistName}</span>
+              <ArtistLine url={item.artistAvatarUrl}>{item.artistName}</ArtistLine>
             </div>
           </a>
         ))}

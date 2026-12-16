@@ -73,6 +73,7 @@ export async function onTitleApproved(titleId: string) {
     id: title.id,
     name: title.name,
     genre: title.genre,
+    album: title.album,
     country: title.country,
     artistName: title.artist.user.name,
     status: title.status,

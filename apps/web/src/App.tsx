@@ -76,7 +76,7 @@ export function App() {
       }
       const session = await api<{ token: string }>("/api/auth/dev-session", {
         method: "POST",
-        body: JSON.stringify({ email, name: displayName || email, role: "SUBSCRIBER" }),
+        body: JSON.stringify({ email, ...(displayName ? { name: displayName } : {}), role: "SUBSCRIBER" }),
       });
       localStorage.setItem("omusiki_token", session.token);
       setToken(session.token);

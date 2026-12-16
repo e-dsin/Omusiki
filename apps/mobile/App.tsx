@@ -20,7 +20,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { accessLabel, api, explain, money, onSessionReplaced, type Ad, type Concert, type HomeShelves, type Plan, type Playback, type Title, type Viewer } from "./src/api";
+import { accessLabel, api, explain, money, onSessionReplaced, type Ad, type Concert, type HomeShelves, type Library, type Plan, type Playback, type PlaylistSummary, type Title, type Viewer } from "./src/api";
 import { clearDownloads, listDownloads, saveDownload, type SavedDownload } from "./src/downloads";
 import { beginSessionClaim, claimSignedInUser, endSessionClaim, firebaseAuth, firebaseReady, sessionClaimInProgress, signInWithEmail, signOutFirebase, signUpWithEmail } from "./firebase";
 import { LocalPlayer, Player, muxPlaybackId } from "./src/Player";
@@ -32,7 +32,8 @@ WebBrowser.maybeCompleteAuthSession();
 
 const tokenKey = "omusiki_mobile_token";
 const introKey = "omusiki_intro_seen";
-type Tab = "catalog" | "plans" | "account";
+type Tab = "catalog" | "library" | "plans" | "account";
+type NowPlaying = { title: Title; kind: "trailer" | "full"; playback: Playback };
 type Frame = { screen?: string; intro?: number; id?: string };
 
 function frame(): Frame {
@@ -48,6 +49,7 @@ export function App() {
   const [replaced, setReplaced] = useState("");
   const [tab, setTab] = useState<Tab>("catalog");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [now, setNow] = useState<NowPlaying | null>(null);
   const opened = useRef(false);
   const rooted = useRef(false);
   const settlingLogin = useRef(false);
@@ -221,6 +223,7 @@ export function App() {
     await AsyncStorage.removeItem(tokenKey);
     setToken(null);
     setOpenId(null);
+    setNow(null);
     setTab("catalog");
   }
 
@@ -236,19 +239,23 @@ export function App() {
     <SafeAreaView style={styles.screen}>
       <View style={{ flex: 1, minHeight: 0 }}>
         {openId ? (
-          <TitleScreen token={token} id={openId} onBack={closeTitle} />
+          <TitleScreen token={token} id={openId} playing={now} onPlay={setNow} onBack={closeTitle} />
         ) : tab === "catalog" ? (
           <Catalog token={token} onOpen={openTitle} />
+        ) : tab === "library" ? (
+          <LibraryScreen token={token} onOpen={openTitle} />
         ) : tab === "plans" ? (
           <Plans token={token} />
         ) : (
           <Account token={token} onSignOut={signOut} />
         )}
       </View>
+      {now ? <PlaybackDock now={now} expanded={openId === now.title.id && now.playback.audio !== true} onOpen={openTitle} onClose={() => setNow(null)} /> : null}
       <View style={styles.tabs}>
         {(
           [
             ["catalog", "Catalogue"],
+            ["library", "Listes"],
             ["plans", "Abonnement"],
             ["account", "Compte"],
           ] as const
@@ -276,7 +283,7 @@ function DevGate({ notice = "", onToken }: { notice?: string; onToken: (token: s
     try {
       const session = await api<{ token: string }>("/api/auth/dev-session", null, {
         method: "POST",
-        body: JSON.stringify({ email, name: name || email, role: "SUBSCRIBER" }),
+        body: JSON.stringify({ email, ...(name.trim() ? { name: name.trim() } : {}), role: "SUBSCRIBER" }),
       });
       onToken(session.token);
     } catch (error) {
@@ -558,13 +565,15 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
   const [name, setName] = useState("");
   const [concerts, setConcerts] = useState<Concert[]>([]);
   const [query, setQuery] = useState("");
+  const [genre, setGenre] = useState("Tous");
+  const [album, setAlbum] = useState("Tous");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
     api<HomeShelves>("/api/home", token).then(setShelves).catch((error) => {
       setMessage(explain(error));
-      setShelves({ recent: [], popular: [], interests: [] });
+      setShelves({ recent: [], popular: [], interests: [], albums: [] });
     });
     api<Viewer>("/api/me", token).then((me) => setName(me.name)).catch(() => undefined);
     api<Concert[]>("/api/concerts", token).then(setConcerts).catch(() => undefined);
@@ -577,6 +586,8 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
     setMessage("");
     try {
       const term = query.trim();
+      setGenre("Tous");
+      setAlbum("Tous");
       if (!term) {
         setResults(null);
         return;
@@ -604,6 +615,7 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
 
   const featured = shelves?.popular[0] || shelves?.interests[0] || shelves?.recent[0] || null;
   const searching = results !== null;
+  const visibleResults = (results || []).filter((title) => (genre === "Tous" || title.genre === genre) && (album === "Tous" || title.album === album));
 
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.body}>
@@ -619,13 +631,15 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
       )}
       <AdSpace token={token} />
       {message ? <Text style={styles.notice}>{message}</Text> : null}
-      <Field label="Recherche" value={query} onChangeText={setQuery} placeholder="Titre, artiste, genre" editable={!busy} />
+      <Field label="Recherche" value={query} onChangeText={setQuery} placeholder="Titre, artiste, genre, album" editable={!busy} />
       <BusyButton label="Rechercher" pendingLabel="Recherche…" busy={busy === "search"} disabled={busy !== null} onPress={search} />
       {searching ? (
         <View style={{ gap: 12 }}>
           <Text style={styles.title}>{`Résultats pour « ${query.trim()} »`}</Text>
-          {results.length === 0 && <Text style={styles.muted}>Aucun titre pour cette recherche.</Text>}
-          {results.map((title) => <TitleCard key={title.id} title={title} onOpen={onOpen} />)}
+          <FilterChips label="Genres" options={["Tous", ...new Set(results.map((title) => title.genre).filter(Boolean))]} value={genre} onChange={setGenre} />
+          <FilterChips label="Albums" options={["Tous", ...new Set(results.map((title) => title.album).filter((item): item is string => Boolean(item)))]} value={album} onChange={setAlbum} />
+          {visibleResults.length === 0 && <Text style={styles.muted}>{results.length === 0 ? "Aucun titre pour cette recherche." : "Aucun titre pour ce filtre."}</Text>}
+          {visibleResults.map((title) => <TitleCard key={title.id} title={title} onOpen={onOpen} />)}
         </View>
       ) : shelves === null ? (
         <ActivityIndicator color={colors.goldSoft} />
@@ -634,9 +648,10 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
       ) : (
         <View style={{ gap: 22 }}>
           <Pressable style={[styles.card, styles.hero]} onPress={() => onOpen(featured.id)}>
+            <Cover title={featured} />
             <Text style={styles.eyebrow}>À écouter</Text>
             <Text style={styles.title}>{featured.name}</Text>
-            <Text style={styles.muted}>{featured.artistName} · {featured.genre}</Text>
+            <ArtistRow url={featured.artistAvatarUrl}>{`${featured.artistName} · ${featured.genre}`}</ArtistRow>
           </Pressable>
           <TitleShelf
             title="Écoutés récemment"
@@ -659,6 +674,20 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
             empty="Le catalogue n'a pas encore d'autre piste à proposer."
             onOpen={onOpen}
           />
+          <View style={{ gap: 14 }}>
+            <Text style={styles.cardTitle}>Albums</Text>
+            <Text style={styles.muted}>Les titres d'un même album, réunis.</Text>
+            {shelves.albums.length === 0 ? <Text style={styles.muted}>Aucun album dans le catalogue.</Text> : shelves.albums.map((group) => (
+              <TitleShelf
+                key={`${group.artistName}-${group.name}`}
+                title={group.name}
+                lede={group.artistName}
+                titles={group.titles}
+                empty=""
+                onOpen={onOpen}
+              />
+            ))}
+          </View>
         </View>
       )}
       <View style={{ gap: 12, marginTop: 8 }}>
@@ -667,7 +696,7 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
         {concerts.map((concert) => (
           <Pressable key={concert.id} style={styles.card} disabled={busy !== null} onPress={() => takeTicket(concert)}>
             <Text style={styles.cardTitle}>{concert.name}</Text>
-            <Text style={styles.muted}>{concert.artistName} · {new Date(concert.startsAt).toLocaleString("fr-FR")}</Text>
+            <ArtistRow url={concert.artistAvatarUrl}>{`${concert.artistName} · ${new Date(concert.startsAt).toLocaleString("fr-FR")}`}</ArtistRow>
             <View style={styles.busyRow}>
               {busy === concert.id ? <ActivityIndicator color={colors.goldSoft} size="small" /> : null}
               <Text style={styles.ghostText}>
@@ -678,6 +707,25 @@ function Catalog({ token, onOpen }: { token: string; onOpen: (id: string) => voi
         ))}
       </View>
     </ScrollView>
+  );
+}
+
+function FilterChips({ label, options, value, onChange }: { label: string; options: string[]; value: string; onChange: (value: string) => void }) {
+  if (options.length < 2) return null;
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={styles.eyebrow}>{label}</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+        {options.map((item) => {
+          const on = item === value;
+          return (
+            <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: on }} style={[styles.chip, on ? styles.chipOn : null]} onPress={() => onChange(item)}>
+              <Text style={on ? styles.chipTextOn : styles.chipText}>{item}</Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </View>
   );
 }
 
@@ -711,14 +759,37 @@ function TitleCard({ title, onOpen, compact }: { title: Title; onOpen: (id: stri
   const plays = title.stats?.plays;
   return (
     <Pressable style={[styles.card, compact ? styles.shelfCard : null]} onPress={() => onOpen(title.id)}>
+      <Cover title={title} />
       <View style={styles.pill}><Text style={styles.pillText}>{accessLabel(title.access)}</Text></View>
       <Text style={styles.cardTitle}>{title.name}</Text>
-      <Text style={styles.muted}>
-        {title.artistName} · {title.genre}
-        {title.country ? ` · ${title.country}` : ""}
-        {plays ? ` · ${plays} lecture${plays > 1 ? "s" : ""}` : ""}
-      </Text>
+      <ArtistRow url={title.artistAvatarUrl}>
+        {`${title.artistName} · ${[title.genre, title.album, title.country].filter(Boolean).join(" · ")}${plays ? ` · ${plays} lecture${plays > 1 ? "s" : ""}` : ""}`}
+      </ArtistRow>
     </Pressable>
+  );
+}
+
+function ArtistRow({ url, children }: { url?: string | null; children: string }) {
+  return (
+    <View style={styles.artistRow}>
+      {url ? (
+        <Image source={{ uri: url }} style={styles.artistFace} accessibilityIgnoresInvertColors />
+      ) : (
+        <View style={styles.artistFaceFallback}><Text style={styles.artistFaceText}>Ô</Text></View>
+      )}
+      <Text style={[styles.muted, { flex: 1 }]}>{children}</Text>
+    </View>
+  );
+}
+
+function Cover({ title }: { title: Title }) {
+  if (title.coverUrl) {
+    return <Image source={{ uri: title.coverUrl }} style={styles.cover} accessibilityIgnoresInvertColors />;
+  }
+  return (
+    <View style={styles.coverFallback}>
+      <View style={styles.mark}><Text style={styles.markText}>Ô</Text></View>
+    </View>
   );
 }
 
@@ -729,15 +800,215 @@ function greeting() {
   return "Bonsoir";
 }
 
-function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack: () => void }) {
+function PlaybackDock({
+  now,
+  expanded,
+  onOpen,
+  onClose,
+}: {
+  now: NowPlaying;
+  expanded: boolean;
+  onOpen: (id: string) => void;
+  onClose: () => void;
+}) {
+  const streamId = muxPlaybackId(now.playback);
+  const audio = now.playback.audio === true;
+  return (
+    <View style={expanded ? styles.dockHere : styles.dockAway}>
+      {audio && now.title.coverUrl ? <Image source={{ uri: now.title.coverUrl }} style={styles.playerCompact} accessibilityIgnoresInvertColors /> : null}
+      <Player
+        key={`${now.title.id}:${now.kind}`}
+        playbackId={streamId ?? ""}
+        playbackToken={now.playback.token}
+        hlsUrl={now.playback.hlsUrl}
+        title={now.title.name}
+        compact={!expanded}
+      />
+      {expanded ? null : (
+        <Pressable accessibilityRole="button" accessibilityLabel={now.title.name} style={{ flex: 1 }} onPress={() => onOpen(now.title.id)}>
+          <Text style={styles.cardTitle} numberOfLines={1}>{now.title.name}</Text>
+          <Text style={styles.muted} numberOfLines={1}>{now.title.artistName}</Text>
+        </Pressable>
+      )}
+      <Pressable accessibilityRole="button" accessibilityLabel="Fermer le lecteur" onPress={onClose} hitSlop={8}>
+        <Text style={styles.ghostText}>Fermer</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function LibraryScreen({ token, onOpen }: { token: string; onOpen: (id: string) => void }) {
+  const [library, setLibrary] = useState<Library | null>(null);
+  const [message, setMessage] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [listId, setListId] = useState<string | null>(null);
+  const [listName, setListName] = useState("");
+  const [items, setItems] = useState<Title[] | null>(null);
+
+  async function load() {
+    setLibrary(await api<Library>("/api/library", token));
+  }
+
+  useEffect(() => {
+    load().catch((error) => setMessage(explain(error)));
+  }, [token]);
+
+  async function create() {
+    const next = name.trim();
+    if (!next || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      await api("/api/playlists", token, { method: "POST", body: JSON.stringify({ name: next }) });
+      setName("");
+      await load();
+    } catch (error) {
+      setMessage(explain(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openList(id: string, label: string) {
+    setListId(id);
+    setListName(label);
+    setItems(null);
+    setMessage("");
+    try {
+      const playlist = await api<{ name: string; titles: Title[] }>(`/api/playlists/${id}`, token);
+      setListName(playlist.name);
+      setItems(playlist.titles);
+    } catch (error) {
+      setMessage(explain(error));
+    }
+  }
+
+  async function removeItem(titleId: string) {
+    if (!listId) return;
+    try {
+      await api(`/api/playlists/${listId}/items/${titleId}`, token, { method: "DELETE" });
+      setItems((current) => (current || []).filter((item) => item.id !== titleId));
+      await load();
+    } catch (error) {
+      setMessage(explain(error));
+    }
+  }
+
+  async function unfavorite(titleId: string) {
+    try {
+      await api(`/api/favorites/${titleId}`, token, { method: "DELETE" });
+      await load();
+    } catch (error) {
+      setMessage(explain(error));
+    }
+  }
+
+  async function destroy() {
+    if (!listId || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      await api(`/api/playlists/${listId}`, token, { method: "DELETE" });
+      setListId(null);
+      setItems(null);
+      await load();
+    } catch (error) {
+      setMessage(explain(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (listId) {
+    return (
+      <View style={{ flex: 1 }}>
+        <View style={styles.header}>
+          <Pressable accessibilityRole="button" onPress={() => setListId(null)} hitSlop={8}>
+            <Text style={styles.ghostText}>Listes</Text>
+          </Pressable>
+        </View>
+        <ScrollView contentContainerStyle={styles.body}>
+          <Text style={styles.title}>{listName}</Text>
+          {message ? <Text style={styles.notice}>{message}</Text> : null}
+          {items && items.length === 0 ? <Text style={styles.muted}>Cette liste est vide.</Text> : null}
+          {items?.map((item) => (
+            <View key={item.id} style={{ gap: 6 }}>
+              <Pressable accessibilityRole="button" onPress={() => onOpen(item.id)}>
+                <Text style={styles.cardTitle}>{item.name}</Text>
+                <Text style={styles.muted}>{item.artistName}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => removeItem(item.id)}>
+                <Text style={styles.ghostText}>Retirer</Text>
+              </Pressable>
+            </View>
+          ))}
+          <BusyButton label="Supprimer la liste" pendingLabel="Suppression…" busy={busy} disabled={busy} variant="ghost" onPress={destroy} />
+        </ScrollView>
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView contentContainerStyle={styles.body}>
+      <Text style={styles.eyebrow}>Bibliothèque</Text>
+      <Text style={styles.title}>Listes</Text>
+      <Text style={styles.lede}>Vos favoris et les listes que vous composez.</Text>
+      {message ? <Text style={styles.notice}>{message}</Text> : null}
+      <TextInput value={name} onChangeText={setName} placeholder="Nouvelle liste" placeholderTextColor={colors.muted} style={styles.input} maxLength={60} />
+      <BusyButton label="Créer" pendingLabel="Création…" busy={busy} disabled={busy || !name.trim()} onPress={create} />
+      <Text style={styles.cardTitle}>Vos listes</Text>
+      {library && library.playlists.length === 0 ? <Text style={styles.muted}>Aucune liste pour le moment.</Text> : null}
+      {library?.playlists.map((playlist) => (
+        <Pressable key={playlist.id} accessibilityRole="button" onPress={() => openList(playlist.id, playlist.name)}>
+          <Text style={styles.cardTitle}>{playlist.name}</Text>
+          <Text style={styles.muted}>{`${playlist.count} titre${playlist.count > 1 ? "s" : ""}`}</Text>
+        </Pressable>
+      ))}
+      <Text style={styles.cardTitle}>Favoris</Text>
+      {library && library.favorites.length === 0 ? <Text style={styles.muted}>Aucun favori pour le moment. Une étoile sur un titre l'ajoute ici.</Text> : null}
+      {library?.favorites.map((item) => (
+        <View key={item.id} style={{ gap: 6 }}>
+          <Pressable accessibilityRole="button" onPress={() => onOpen(item.id)}>
+            <Text style={styles.cardTitle}>{item.name}</Text>
+            <Text style={styles.muted}>{item.artistName}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => unfavorite(item.id)}>
+            <Text style={styles.ghostText}>Retirer</Text>
+          </Pressable>
+        </View>
+      ))}
+    </ScrollView>
+  );
+}
+
+function TitleScreen({
+  token,
+  id,
+  playing,
+  onPlay,
+  onBack,
+}: {
+  token: string;
+  id: string;
+  playing: NowPlaying | null;
+  onPlay: (session: NowPlaying) => void;
+  onBack: () => void;
+}) {
   const [title, setTitle] = useState<Title | null>(null);
-  const [playback, setPlayback] = useState<Playback | null>(null);
+  const [favorite, setFavorite] = useState(false);
+  const [listsOpen, setListsOpen] = useState(false);
+  const [lists, setLists] = useState<PlaylistSummary[] | null>(null);
+  const [listName, setListName] = useState("");
   const [subscribed, setSubscribed] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
-    api<Title>(`/api/titles/${id}`, token).then(setTitle).catch((error) => setMessage(explain(error)));
+    api<Title>(`/api/titles/${id}`, token).then((next) => {
+      setTitle(next);
+      setFavorite(Boolean(next.favorite));
+    }).catch((error) => setMessage(explain(error)));
     api<Viewer>("/api/me", token).then((me) => setSubscribed(Boolean(me.subscription))).catch(() => setSubscribed(false));
   }, [id, token]);
 
@@ -745,14 +1016,82 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
     if (busy) return;
     setBusy(kind);
     setMessage("");
-    setPlayback(null);
     try {
       const next = await api<Playback>(`/api/titles/${id}/playback?kind=${kind}`, token);
-      setPlayback(next);
-      if (!next.hlsUrl) setMessage(kind === "trailer" ? "Bande-annonce pas encore disponible." : "Le fichier n'est pas encore disponible.");
-      if (kind === "full" && next.hlsUrl) {
+      if (!next.hlsUrl) {
+        setMessage(kind === "trailer" ? "Bande-annonce pas encore disponible." : "Le fichier n'est pas encore disponible.");
+        return;
+      }
+      const current = title || await api<Title>(`/api/titles/${id}`, token);
+      setTitle(current);
+      onPlay({ title: current, kind, playback: next });
+      if (kind === "full") {
         api(`/api/titles/${id}/plays`, token, { method: "POST", body: JSON.stringify({ secondsHeard: 0 }) }).catch(() => undefined);
       }
+    } catch (error) {
+      setMessage(explain(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleFavorite() {
+    if (!title || busy) return;
+    setBusy("favorite");
+    setMessage("");
+    try {
+      if (favorite) {
+        await api(`/api/favorites/${id}`, token, { method: "DELETE" });
+        setFavorite(false);
+      } else {
+        await api(`/api/favorites/${id}`, token, { method: "POST", body: "{}" });
+        setFavorite(true);
+      }
+    } catch (error) {
+      setMessage(explain(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openLists() {
+    setListsOpen((open) => !open);
+    if (lists) return;
+    try {
+      const library = await api<Library>("/api/library", token);
+      setLists(library.playlists);
+    } catch (error) {
+      setMessage(explain(error));
+    }
+  }
+
+  async function addTo(list: PlaylistSummary) {
+    if (!title || busy) return;
+    setBusy("list");
+    setMessage("");
+    try {
+      await api(`/api/playlists/${list.id}/items`, token, { method: "POST", body: JSON.stringify({ titleId: title.id }) });
+      setMessage(`Ajouté à « ${list.name} ».`);
+      setListsOpen(false);
+    } catch (error) {
+      setMessage(explain(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function createList() {
+    const next = listName.trim();
+    if (!title || !next || busy) return;
+    setBusy("list");
+    setMessage("");
+    try {
+      const created = await api<PlaylistSummary>("/api/playlists", token, { method: "POST", body: JSON.stringify({ name: next }) });
+      await api(`/api/playlists/${created.id}/items`, token, { method: "POST", body: JSON.stringify({ titleId: title.id }) });
+      setListName("");
+      setLists((current) => [{ ...created, count: 1 }, ...(current || [])]);
+      setMessage(`Ajouté à « ${created.name} ».`);
+      setListsOpen(false);
     } catch (error) {
       setMessage(explain(error));
     } finally {
@@ -795,8 +1134,6 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
     }
   }
 
-  const streamId = playback ? muxPlaybackId(playback) : null;
-
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.header}>
@@ -810,14 +1147,25 @@ function TitleScreen({ token, id, onBack }: { token: string; id: string; onBack:
         <View style={{ gap: 12 }}>
           <View style={styles.pill}><Text style={styles.pillText}>{accessLabel(title.access)}</Text></View>
           <Text style={styles.title}>{title.name}</Text>
-          <Text style={styles.lede}>{title.artistName} · {title.genre}{title.country ? ` · ${title.country}` : ""}</Text>
+          <ArtistRow url={title.artistAvatarUrl}>{`${title.artistName} · ${[title.genre, title.album, title.country].filter(Boolean).join(" · ")}`}</ArtistRow>
           {title.description ? <Text style={styles.muted}>{title.description}</Text> : null}
+          {playing?.title.id === id && playing.playback.audio !== true ? null : <Cover title={title} />}
+          {playing?.title.id === id ? <Text style={styles.muted}>{playing.playback.audio ? "Lecture audio en cours." : "Lecture en cours, en bas de l'écran."}</Text> : null}
           <AdSpace token={token} />
-          {streamId || playback?.hlsUrl ? (
-            <Player playbackId={streamId ?? ""} playbackToken={playback?.token} hlsUrl={playback?.hlsUrl} title={title.name} />
-          ) : null}
           <BusyButton label="Bande-annonce" pendingLabel="Bande-annonce…" busy={busy === "trailer"} disabled={busy !== null} variant="ghost" onPress={() => play("trailer")} />
           <BusyButton label="Écouter" pendingLabel="Lecture…" busy={busy === "full"} disabled={busy !== null} onPress={() => play("full")} />
+          <BusyButton label={favorite ? "★ Favori" : "☆ Favori"} pendingLabel="Favori…" busy={busy === "favorite"} disabled={busy !== null} variant="ghost" onPress={toggleFavorite} />
+          <BusyButton label="Ajouter à une liste" pendingLabel="Liste…" busy={false} disabled={busy !== null} variant="ghost" onPress={openLists} />
+          {listsOpen && (
+            <View style={{ gap: 8 }}>
+              <TextInput value={listName} onChangeText={setListName} placeholder="Nouvelle liste" placeholderTextColor={colors.muted} style={styles.input} maxLength={60} />
+              <BusyButton label="Créer et ajouter" pendingLabel="Ajout…" busy={busy === "list"} disabled={busy !== null || !listName.trim()} onPress={createList} />
+              {lists && lists.length === 0 ? <Text style={styles.muted}>Aucune liste pour le moment.</Text> : null}
+              {lists?.map((list) => (
+                <BusyButton key={list.id} label={list.name} pendingLabel={list.name} busy={false} disabled={busy !== null} variant="ghost" onPress={() => addTo(list)} />
+              ))}
+            </View>
+          )}
           <BusyButton label="Partager" pendingLabel="Partage…" busy={false} disabled={busy !== null} variant="ghost" onPress={() => shareTitle(title)} />
           {title.access === "PURCHASE" && (
             <BusyButton

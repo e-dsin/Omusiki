@@ -19,25 +19,49 @@ export interface Title {
   id: string;
   name: string;
   artistName: string;
+  artistAvatarUrl?: string | null;
   genre: string;
+  album?: string | null;
   country: string | null;
   access: string;
   hasTrailer: boolean;
+  coverUrl?: string | null;
   description?: string;
   price?: StorePrice | null;
   stats?: { plays: number };
+  favorite?: boolean;
+}
+
+export interface PlaylistSummary {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export interface Library {
+  favorites: Title[];
+  playlists: PlaylistSummary[];
+}
+
+export interface AlbumGroup {
+  name: string;
+  artistName: string;
+  artistAvatarUrl?: string | null;
+  titles: Title[];
 }
 
 export interface HomeShelves {
   recent: Title[];
   popular: Title[];
   interests: Title[];
+  albums: AlbumGroup[];
 }
 
 export interface Concert {
   id: string;
   name: string;
   artistName: string;
+  artistAvatarUrl?: string | null;
   startsAt: string;
   ticketPriceCents: number;
   currency: string;
@@ -62,6 +86,7 @@ export interface Playback {
   playbackId?: string | null;
   hlsUrl: string | null;
   token?: string | null;
+  audio?: boolean;
 }
 
 let replacedHandler: (() => void) | null = null;

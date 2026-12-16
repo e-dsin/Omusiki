@@ -1,5 +1,7 @@
 import "dotenv/config";
 import { randomBytes, randomInt } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import cors from "cors";
 import express from "express";
 import {
@@ -23,8 +25,12 @@ import { sendArtistInvite } from "./mail.js";
 import { cacheDel, cacheGet, cacheSet, createDirectUpload, muxPlaybackId, playbackUrl, resolveDirectUpload, signedPlaybackToken, stripeClient } from "./services.js";
 
 const app = express();
+const coversDir = path.join(process.cwd(), "uploads", "covers");
+const avatarsDir = path.join(process.cwd(), "uploads", "avatars");
 app.use(cors());
-app.use(express.json());
+app.use("/covers", express.static(coversDir));
+app.use("/avatars", express.static(avatarsDir));
+app.use(express.json({ limit: "4mb" }));
 
 const titleInclude = { artist: { include: { user: true } }, priceTier: true } as const;
 
@@ -64,20 +70,23 @@ function summarize(title: {
   id: string;
   name: string;
   genre: string;
+  album: string | null;
   country: string | null;
   coverUrl: string | null;
   access: AccessMode;
   status: string;
   durationSeconds: number | null;
   trailerPlaybackId: string | null;
-  artist: { user: { name: string } };
+  artist: { user: { name: string; avatarUrl: string | null } };
   priceTier?: { amountCents: number; currency: string; appleProductId: string; googleProductId: string } | null;
 }) {
   return {
     id: title.id,
     name: title.name,
     artistName: title.artist.user.name,
+    artistAvatarUrl: title.artist.user.avatarUrl,
     genre: title.genre,
+    album: title.album,
     country: title.country,
     coverUrl: title.coverUrl,
     access: title.access,
@@ -93,6 +102,11 @@ function summarize(title: {
         }
       : null,
   };
+}
+
+function readAlbum(value: unknown) {
+  const album = String(value || "").trim();
+  return album ? album.slice(0, 80) : null;
 }
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
@@ -115,7 +129,7 @@ app.post("/api/auth/dev-session", async (req, res) => {
       return res.status(404).json({ message: "Dev sign-in is disabled" });
     }
     const email = String(req.body.email || "").trim().toLowerCase();
-    const name = String(req.body.name || email);
+    const name = typeof req.body.name === "string" ? req.body.name.trim() : "";
     const role = (req.body.role || "SUBSCRIBER") as Role;
     if (!email) return res.status(400).json({ message: "Email is required" });
     const user = await upsertViewer({
@@ -124,6 +138,7 @@ app.post("/api/auth/dev-session", async (req, res) => {
       name,
       role,
       syncRole: true,
+      syncName: Boolean(name),
     });
     const sessionStamp = randomInt(1, 2_147_483_647);
     await prisma.user.update({ where: { id: user.id }, data: { sessionStamp } });
@@ -148,9 +163,11 @@ app.get("/api/me", requireViewer, async (req: AuthedRequest, res) => {
   const artist = req.viewer!.role === "ARTIST"
     ? await prisma.artist.findUnique({ where: { userId: req.viewer!.id } })
     : null;
+  const profile = await prisma.user.findUnique({ where: { id: req.viewer!.id }, select: { avatarUrl: true } });
   const subscription = await activeSubscription(req.viewer!.id);
   res.json({
     ...req.viewer,
+    avatarUrl: profile?.avatarUrl ?? null,
     bio: artist?.bio ?? "",
     subscription: subscription?.plan
       ? {
@@ -170,6 +187,29 @@ app.patch("/api/me", requireViewer, async (req: AuthedRequest, res) => {
     await prisma.artist.update({ where: { userId: user.id }, data: { bio: req.body.bio } });
   }
   res.json(user);
+});
+
+app.post("/api/me/avatar", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
+  const artist = await prisma.artist.findUnique({ where: { userId: req.viewer!.id } });
+  if (!artist || artist.deletedAt) return res.status(403).json({ message: "Ce compte artiste est inactif" });
+  const image = String(req.body.image || "");
+  const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=\s]+)$/.exec(image);
+  if (!match) return res.status(400).json({ message: "La photo doit être une image JPEG" });
+  const bytes = Buffer.from(match[1], "base64");
+  if (bytes.length < 32 || bytes.length > 2_500_000) {
+    return res.status(400).json({ message: "La photo doit rester sous 2,5 Mo" });
+  }
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+    return res.status(400).json({ message: "La photo doit être une image JPEG" });
+  }
+  await mkdir(avatarsDir, { recursive: true });
+  await writeFile(path.join(avatarsDir, `${req.viewer!.id}.jpg`), bytes);
+  const host = req.get("host");
+  const proto = req.header("x-forwarded-proto") || req.protocol;
+  const avatarUrl = `${proto}://${host}/avatars/${req.viewer!.id}.jpg?v=${Date.now()}`;
+  await prisma.user.update({ where: { id: req.viewer!.id }, data: { avatarUrl } });
+  await cacheDel("titles:approved");
+  res.json({ avatarUrl });
 });
 
 app.post("/api/me/device-token", requireViewer, async (req: AuthedRequest, res) => {
@@ -256,10 +296,36 @@ app.get("/api/home", optionalViewer, async (req: AuthedRequest, res) => {
     interests = [...interests, ...extra.filter((title) => !excluded.has(title.id))].slice(0, 12);
   }
 
+  const withAlbum = await prisma.title.findMany({
+    where: { ...visible, album: { not: null } },
+    include: titleInclude,
+    orderBy: [{ album: "asc" }, { createdAt: "asc" }],
+  });
+  const groups = new Map<string, { name: string; artistName: string; artistAvatarUrl: string | null; titles: typeof withAlbum }>();
+  for (const title of withAlbum) {
+    const name = title.album?.trim();
+    if (!name) continue;
+    const key = `${title.artistId}\u0000${name.toLocaleLowerCase("fr-FR")}`;
+    const group = groups.get(key) ?? {
+      name,
+      artistName: title.artist.user.name,
+      artistAvatarUrl: title.artist.user.avatarUrl,
+      titles: [],
+    };
+    group.titles.push(title);
+    groups.set(key, group);
+  }
+
   res.json({
     recent: recent.map(summarize),
     popular: popular.map((title) => ({ ...summarize(title), stats: { plays: playCountById.get(title.id) ?? 0 } })),
     interests: interests.map(summarize),
+    albums: [...groups.values()].slice(0, 24).map((group) => ({
+      name: group.name,
+      artistName: group.artistName,
+      artistAvatarUrl: group.artistAvatarUrl,
+      titles: group.titles.map(summarize),
+    })),
   });
 });
 
@@ -276,11 +342,116 @@ app.get("/api/titles", optionalViewer, async (_req, res) => {
   res.json(body);
 });
 
-app.get("/api/titles/:id", optionalViewer, async (req, res) => {
+app.get("/api/titles/:id", optionalViewer, async (req: AuthedRequest, res) => {
   const title = await prisma.title.findUnique({ where: { id: req.params.id }, include: titleInclude });
   if (!title || title.deletedAt || title.artist.deletedAt || title.status !== "APPROVED") return res.status(404).json({ message: "Not found" });
   const stats = await playCount(title.id);
-  res.json({ ...summarize(title), description: title.description, stats });
+  const favorite = req.viewer
+    ? await prisma.favorite.findUnique({ where: { userId_titleId: { userId: req.viewer.id, titleId: title.id } } })
+    : null;
+  res.json({ ...summarize(title), description: title.description, stats, favorite: Boolean(favorite) });
+});
+
+const listedTitle = { status: "APPROVED" as const, deletedAt: null, artist: { deletedAt: null } };
+
+async function approvedTitle(id: string) {
+  const title = await prisma.title.findUnique({ where: { id }, include: titleInclude });
+  if (!title || title.deletedAt || title.artist.deletedAt || title.status !== "APPROVED") return null;
+  return title;
+}
+
+app.get("/api/library", requireViewer, async (req: AuthedRequest, res) => {
+  const userId = req.viewer!.id;
+  const [favorites, playlists] = await Promise.all([
+    prisma.favorite.findMany({
+      where: { userId, title: listedTitle },
+      include: { title: { include: titleInclude } },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.playlist.findMany({
+      where: { userId },
+      orderBy: { updatedAt: "desc" },
+      include: { _count: { select: { items: true } } },
+    }),
+  ]);
+  res.json({
+    favorites: favorites.map((row) => summarize(row.title)),
+    playlists: playlists.map((row) => ({ id: row.id, name: row.name, count: row._count.items })),
+  });
+});
+
+app.post("/api/favorites/:titleId", requireViewer, async (req: AuthedRequest, res) => {
+  const title = await approvedTitle(req.params.titleId);
+  if (!title) return res.status(404).json({ message: "Not found" });
+  await prisma.favorite.upsert({
+    where: { userId_titleId: { userId: req.viewer!.id, titleId: title.id } },
+    update: {},
+    create: { userId: req.viewer!.id, titleId: title.id },
+  });
+  res.json({ favorite: true });
+});
+
+app.delete("/api/favorites/:titleId", requireViewer, async (req: AuthedRequest, res) => {
+  await prisma.favorite.deleteMany({ where: { userId: req.viewer!.id, titleId: req.params.titleId } });
+  res.json({ favorite: false });
+});
+
+app.post("/api/playlists", requireViewer, async (req: AuthedRequest, res) => {
+  const name = String(req.body?.name || "").trim().slice(0, 60);
+  if (!name) return res.status(400).json({ message: "Le nom de la liste est requis." });
+  const count = await prisma.playlist.count({ where: { userId: req.viewer!.id } });
+  if (count >= 40) return res.status(400).json({ message: "Vous avez atteint le nombre maximal de listes." });
+  const playlist = await prisma.playlist.create({ data: { userId: req.viewer!.id, name } });
+  res.status(201).json({ id: playlist.id, name: playlist.name, count: 0 });
+});
+
+app.get("/api/playlists/:id", requireViewer, async (req: AuthedRequest, res) => {
+  const playlist = await prisma.playlist.findFirst({
+    where: { id: req.params.id, userId: req.viewer!.id },
+    include: {
+      items: {
+        where: { title: listedTitle },
+        orderBy: { position: "asc" },
+        include: { title: { include: titleInclude } },
+      },
+    },
+  });
+  if (!playlist) return res.status(404).json({ message: "Not found" });
+  res.json({
+    id: playlist.id,
+    name: playlist.name,
+    titles: playlist.items.map((item) => summarize(item.title)),
+  });
+});
+
+app.delete("/api/playlists/:id", requireViewer, async (req: AuthedRequest, res) => {
+  const playlist = await prisma.playlist.findFirst({ where: { id: req.params.id, userId: req.viewer!.id } });
+  if (!playlist) return res.status(404).json({ message: "Not found" });
+  await prisma.playlist.delete({ where: { id: playlist.id } });
+  res.json({ ok: true });
+});
+
+app.post("/api/playlists/:id/items", requireViewer, async (req: AuthedRequest, res) => {
+  const playlist = await prisma.playlist.findFirst({ where: { id: req.params.id, userId: req.viewer!.id } });
+  if (!playlist) return res.status(404).json({ message: "Not found" });
+  const title = await approvedTitle(String(req.body?.titleId || ""));
+  if (!title) return res.status(404).json({ message: "Not found" });
+  const existing = await prisma.playlistItem.findUnique({
+    where: { playlistId_titleId: { playlistId: playlist.id, titleId: title.id } },
+  });
+  if (!existing) {
+    const count = await prisma.playlistItem.count({ where: { playlistId: playlist.id } });
+    if (count >= 200) return res.status(400).json({ message: "Cette liste est pleine." });
+    await prisma.playlistItem.create({ data: { playlistId: playlist.id, titleId: title.id, position: count } });
+  }
+  res.json({ ok: true });
+});
+
+app.delete("/api/playlists/:id/items/:titleId", requireViewer, async (req: AuthedRequest, res) => {
+  const playlist = await prisma.playlist.findFirst({ where: { id: req.params.id, userId: req.viewer!.id } });
+  if (!playlist) return res.status(404).json({ message: "Not found" });
+  await prisma.playlistItem.deleteMany({ where: { playlistId: playlist.id, titleId: req.params.titleId } });
+  res.json({ ok: true });
 });
 
 app.get("/api/search", async (req, res) => {
@@ -301,7 +472,17 @@ app.get("/api/search", async (req, res) => {
       const data = (await response.json()) as { hits: Array<{ id: string }> };
       const ids = data.hits.map((hit) => hit.id);
       const titles = await prisma.title.findMany({ where: { id: { in: ids }, deletedAt: null, artist: { deletedAt: null } }, include: titleInclude });
-      return res.json(titles.map(summarize));
+      const extra = await prisma.title.findMany({
+        where: {
+          status: "APPROVED",
+          deletedAt: null,
+          artist: { deletedAt: null },
+          id: { notIn: ids.length ? ids : ["none"] },
+          album: { contains: q, mode: "insensitive" },
+        },
+        include: titleInclude,
+      });
+      return res.json([...titles, ...extra].map(summarize));
     }
   }
   const titles = await prisma.title.findMany({
@@ -312,6 +493,7 @@ app.get("/api/search", async (req, res) => {
       OR: [
         { name: { contains: q, mode: "insensitive" } },
         { genre: { contains: q, mode: "insensitive" } },
+        { album: { contains: q, mode: "insensitive" } },
         { artist: { user: { name: { contains: q, mode: "insensitive" } } } },
       ],
     },
@@ -326,14 +508,16 @@ app.get("/api/titles/:id/playback", optionalViewer, async (req: AuthedRequest, r
   if (!title || title.deletedAt || title.artist.deletedAt || title.status !== "APPROVED") return res.status(404).json({ message: "Not found" });
   if (kind === "trailer") {
     const playbackId = title.trailerPlaybackId;
-    return res.json({ kind, playbackId: muxPlaybackId(playbackId), hlsUrl: playbackUrl(playbackId), token: null });
+    const hlsUrl = playbackUrl(playbackId);
+    return res.json({ kind, playbackId: muxPlaybackId(playbackId), hlsUrl, token: null, audio: await audioOnly(hlsUrl, null) });
   }
   const allowed = await viewerCanPlay(req.viewer?.id ?? null, title);
   if (!allowed) return res.status(402).json({ message: "Subscription or title purchase required" });
   const playbackId = title.fullPlaybackId;
   const token = playbackId ? await signedPlaybackToken(playbackId) : null;
+  const hlsUrl = playbackUrl(playbackId);
   await trackEvent("full_play", { titleId: title.id, userId: req.viewer?.id });
-  res.json({ kind, playbackId: muxPlaybackId(playbackId), hlsUrl: playbackUrl(playbackId), token });
+  res.json({ kind, playbackId: muxPlaybackId(playbackId), hlsUrl, token, audio: await audioOnly(hlsUrl, token) });
 });
 
 app.get("/api/titles/:id/download", requireViewer, async (req: AuthedRequest, res) => {
@@ -371,6 +555,7 @@ app.post("/api/studio/titles", requireViewer, requireRole("ARTIST"), async (req:
       artistId: artist.id,
       name: String(req.body.name || "Sans titre"),
       genre: String(req.body.genre || "Makossa"),
+      album: readAlbum(req.body.album),
       country: req.body.country ? String(req.body.country) : null,
       description: req.body.description ? String(req.body.description) : null,
       access: (req.body.access || "SUBSCRIPTION") as AccessMode,
@@ -379,6 +564,25 @@ app.post("/api/studio/titles", requireViewer, requireRole("ARTIST"), async (req:
     },
   });
   res.status(201).json(title);
+});
+
+app.post("/api/studio/titles/:id/cover", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
+  const title = await prisma.title.findUnique({ where: { id: req.params.id }, include: { artist: true } });
+  if (!title || title.deletedAt || title.artist.userId !== req.viewer!.id) return res.status(404).json({ message: "Not found" });
+  const image = String(req.body.image || "");
+  const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=\s]+)$/.exec(image);
+  if (!match) return res.status(400).json({ message: "La couverture doit être une image JPEG" });
+  const bytes = Buffer.from(match[1], "base64");
+  if (bytes.length < 32 || bytes.length > 2_500_000) {
+    return res.status(400).json({ message: "La couverture doit rester sous 2,5 Mo" });
+  }
+  await mkdir(coversDir, { recursive: true });
+  await writeFile(path.join(coversDir, `${title.id}.jpg`), bytes);
+  const host = req.get("host");
+  const proto = req.header("x-forwarded-proto") || req.protocol;
+  const coverUrl = `${proto}://${host}/covers/${title.id}.jpg`;
+  await prisma.title.update({ where: { id: title.id }, data: { coverUrl } });
+  res.json({ coverUrl });
 });
 
 app.post("/api/studio/titles/:id/uploads", requireViewer, requireRole("ARTIST"), async (req: AuthedRequest, res) => {
@@ -447,9 +651,33 @@ app.get("/api/admin/titles/:id/preview", requireViewer, requireRole("ADMIN"), as
 });
 
 async function previewPlayback(playbackId: string | null) {
-  if (!playbackId) return { playbackId: null, hlsUrl: null, token: null };
+  if (!playbackId) return { playbackId: null, hlsUrl: null, token: null, audio: false };
   const token = await signedPlaybackToken(playbackId).catch(() => null);
-  return { playbackId: muxPlaybackId(playbackId), hlsUrl: playbackUrl(playbackId), token };
+  const hlsUrl = playbackUrl(playbackId);
+  return { playbackId: muxPlaybackId(playbackId), hlsUrl, token, audio: await audioOnly(hlsUrl, token) };
+}
+
+const audioFiles = /\.(mp3|wav|aac|ogg|m4a)(\?|$)/i;
+const videoCodecs = /avc1|hev1|hvc1|vp09|vp9|av01|dvh1/i;
+const audioAnswers = new Map<string, boolean>();
+
+async function audioOnly(hlsUrl: string | null, token: string | null) {
+  if (!hlsUrl) return false;
+  if (audioFiles.test(hlsUrl)) return true;
+  if (!hlsUrl.includes(".m3u8")) return false;
+  const cached = audioAnswers.get(hlsUrl);
+  if (cached !== undefined) return cached;
+  const url = token ? `${hlsUrl}${hlsUrl.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : hlsUrl;
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!response.ok) return false;
+    const text = (await response.text()).slice(0, 12000);
+    const audio = !/RESOLUTION=/i.test(text) && !videoCodecs.test(text) && /mp4a|ac-3|ec-3|opus|flac/i.test(text);
+    audioAnswers.set(hlsUrl, audio);
+    return audio;
+  } catch {
+    return false;
+  }
 }
 
 app.post("/api/admin/titles/:id/decision", requireViewer, requireRole("ADMIN"), async (req, res) => {
@@ -471,6 +699,7 @@ app.post("/api/admin/titles/:id/decision", requireViewer, requireRole("ADMIN"), 
       id: title.id,
       name: title.name,
       genre: title.genre,
+      album: title.album,
       country: title.country,
       artistName: title.artist.user.name,
       status: title.status,
@@ -499,6 +728,7 @@ app.post("/api/admin/titles/:id/deletion", requireViewer, requireRole("ADMIN"), 
       id: title.id,
       name: title.name,
       genre: title.genre,
+      album: title.album,
       country: title.country,
       artistName: title.artist.user.name,
       status: title.status,
@@ -625,6 +855,7 @@ app.post("/api/admin/artists", requireViewer, requireRole("ADMIN"), async (req, 
       name,
       role: "ARTIST",
       syncRole: true,
+      syncName: true,
     });
     const delivery = await sendArtistInvite({ to: email, name, temporaryPassword, resetLink, cmsUrl });
     if (!delivery.emailed && process.env.ALLOW_DEV_AUTH !== "true") {
@@ -926,12 +1157,13 @@ function presentConcert(concert: {
   currency: string;
   status: string;
   streamUrl: string | null;
-  artist: { user: { name: string } };
+  artist: { user: { name: string; avatarUrl: string | null } };
 }, revealStream: boolean) {
   return {
     id: concert.id,
     name: concert.name,
     artistName: concert.artist.user.name,
+    artistAvatarUrl: concert.artist.user.avatarUrl,
     description: concert.description,
     startsAt: concert.startsAt,
     ticketPriceCents: concert.ticketPriceCents,

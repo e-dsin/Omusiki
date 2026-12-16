@@ -17,6 +17,9 @@ export function App() {
   const [token, setToken] = useState(firebaseReady ? null : localStorage.getItem("omusiki_cms_token"));
   const [accountName, setAccountName] = useState("");
   const [bio, setBio] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [titles, setTitles] = useState<Title[]>([]);
   const [tiers, setTiers] = useState<Tier[]>([]);
@@ -28,7 +31,7 @@ export function App() {
   const [review, setReview] = useState<TitlePreview | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [upload, setUpload] = useState<{ kind: "trailer" | "full"; percent: number } | null>(null);
+  const [upload, setUpload] = useState<{ kind: "cover" | "trailer" | "full"; percent: number } | null>(null);
   const [page, setPage] = useState(currentPage);
   const devSignIn = useRef(false);
 
@@ -37,6 +40,7 @@ export function App() {
     setViewer(me);
     setAccountName(me.name);
     setBio(me.bio || "");
+    setAvatarUrl(me.avatarUrl || null);
     if (me.role !== "ADMIN" && me.role !== "ARTIST") {
       setTitles([]);
       setTiers([]);
@@ -127,7 +131,7 @@ export function App() {
       if (firebaseReady) await disconnectFirebase();
       const session = await api<{ token: string }>("/api/auth/dev-session", {
         method: "POST",
-        body: JSON.stringify({ email, name: displayName || email, role: form.get("role") || "ARTIST" }),
+        body: JSON.stringify({ email, ...(displayName ? { name: displayName } : {}), role: form.get("role") || "ARTIST" }),
       });
       localStorage.setItem("omusiki_cms_token", session.token);
       setToken(session.token);
@@ -276,8 +280,19 @@ export function App() {
     setBusy("account");
     setMessage("");
     try {
+      if (avatarFile) {
+        if (!avatarFile.type.startsWith("image/")) throw new Error("La photo de profil doit être une image");
+        const image = await avatarDataUrl(avatarFile);
+        const saved = await api<{ avatarUrl: string }>("/api/me/avatar", { method: "POST", body: JSON.stringify({ image }) });
+        setAvatarUrl(saved.avatarUrl);
+      }
       await api("/api/me", { method: "PATCH", body: JSON.stringify({ name: accountName, bio }) });
       setMessage("Compte mis à jour");
+      setAvatarFile(null);
+      setAvatarPreview((current) => {
+        if (current) URL.revokeObjectURL(current);
+        return null;
+      });
       await refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Enregistrement impossible");
@@ -299,11 +314,13 @@ export function App() {
         body: JSON.stringify({
           name: form.get("name"),
           genre: form.get("genre"),
+          album: form.get("album") || null,
           country: form.get("country"),
           access: form.get("access"),
           priceTierId: form.get("priceTierId") || null,
         }),
       });
+      await uploadCover(title.id, form.get("cover") as File);
       await uploadKind(title.id, "trailer", form.get("trailer") as File);
       await uploadKind(title.id, "full", form.get("full") as File);
       await api(`/api/studio/titles/${title.id}/submit`, { method: "POST" });
@@ -316,6 +333,16 @@ export function App() {
       setUpload(null);
       setBusy(null);
     }
+  }
+
+  async function uploadCover(titleId: string, file: File | null) {
+    if (!file || !file.size) return;
+    if (!file.type.startsWith("image/")) throw new Error("La couverture doit être une image");
+    setUpload({ kind: "cover", percent: 20 });
+    const image = await coverDataUrl(file);
+    setUpload({ kind: "cover", percent: 70 });
+    await api(`/api/studio/titles/${titleId}/cover`, { method: "POST", body: JSON.stringify({ image }) });
+    setUpload({ kind: "cover", percent: 100 });
   }
 
   async function uploadKind(titleId: string, kind: "trailer" | "full", file: File | null) {
@@ -676,10 +703,11 @@ export function App() {
     );
   } else if (page === "/deposit" && artist) {
     content = (
-      <Page title="Déposer un titre" lede="Ajoutez la bande-annonce et le contenu complet, puis soumettez-le.">
+      <Page title="Déposer un titre" lede="Ajoutez la couverture, la bande-annonce et le contenu complet, puis soumettez-le. L'album est facultatif.">
         <form className="panel form" onSubmit={createTitle} aria-busy={busy === "title"}>
           <label>Titre<input name="name" placeholder="Nom du titre" required disabled={busy !== null} /></label>
           <label>Genre<input name="genre" defaultValue="Makossa" disabled={busy !== null} /></label>
+          <label>Album<input name="album" placeholder="Facultatif" maxLength={80} disabled={busy !== null} /></label>
           <label>Pays<input name="country" placeholder="Cameroun" disabled={busy !== null} /></label>
           <label>
             Accès
@@ -696,6 +724,7 @@ export function App() {
               {tiers.map((tier) => <option key={tier.id} value={tier.id}>{tier.name}</option>)}
             </select>
           </label>
+          <label>Couverture<input name="cover" type="file" accept="image/*" disabled={busy !== null} /></label>
           <label>Bande-annonce<input name="trailer" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
           <label>Contenu complet<input name="full" type="file" accept="audio/*,video/*" disabled={busy !== null} /></label>
           {upload && <UploadProgress kind={upload.kind} percent={upload.percent} />}
@@ -705,8 +734,27 @@ export function App() {
     );
   } else if (page === "/account" && artist) {
     content = (
-      <Page title="Compte" lede="Le nom et la biographie visibles sur votre profil.">
+      <Page title="Compte" lede="Le nom, la photo et la biographie visibles sur votre profil et sur vos titres.">
         <form className="panel form" onSubmit={saveAccount} aria-busy={busy === "account"}>
+          <div className="profile-photo">
+            {avatarPreview || avatarUrl ? <img src={avatarPreview || avatarUrl || ""} alt="" /> : <span className="mark" aria-hidden="true">Ô</span>}
+          </div>
+          <label>
+            Photo de profil
+            <input
+              type="file"
+              accept="image/*"
+              disabled={busy !== null}
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                setAvatarFile(file);
+                setAvatarPreview((current) => {
+                  if (current) URL.revokeObjectURL(current);
+                  return file ? URL.createObjectURL(file) : null;
+                });
+              }}
+            />
+          </label>
           <label>Nom<input value={accountName} onChange={(event) => setAccountName(event.target.value)} disabled={busy !== null} /></label>
           <label>Biographie<textarea value={bio} onChange={(event) => setBio(event.target.value)} placeholder="Quelques lignes sur votre musique" disabled={busy !== null} /></label>
           <BusyButton active={busy === "account"} locked={busy !== null} label="Enregistrer" pendingLabel="Enregistrement…" />
@@ -789,8 +837,51 @@ function currentPage() {
   return hash.startsWith("/") ? hash : "/";
 }
 
-function uploadLabel(kind: "trailer" | "full") {
+function uploadLabel(kind: "cover" | "trailer" | "full") {
+  if (kind === "cover") return "Couverture";
   return kind === "trailer" ? "Bande-annonce" : "Contenu complet";
+}
+
+async function avatarDataUrl(file: File) {
+  const bitmap = await createImageBitmap(file);
+  const side = Math.min(bitmap.width, bitmap.height);
+  const originX = Math.floor((bitmap.width - side) / 2);
+  const originY = Math.floor((bitmap.height - side) / 2);
+  const size = Math.max(1, Math.min(512, side));
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("La photo n'a pas pu être préparée");
+  context.drawImage(bitmap, originX, originY, side, side, 0, 0, size, size);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+  if (!blob) throw new Error("La photo n'a pas pu être préparée");
+  return blobToDataUrl(blob);
+}
+
+async function coverDataUrl(file: File) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("La couverture n'a pas pu être préparée");
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+  if (!blob) throw new Error("La couverture n'a pas pu être préparée");
+  return blobToDataUrl(blob);
+}
+
+async function blobToDataUrl(blob: Blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return `data:image/jpeg;base64,${btoa(binary)}`;
 }
 
 function putFile(url: string, file: File, onProgress: (percent: number) => void) {
@@ -814,7 +905,7 @@ function putFile(url: string, file: File, onProgress: (percent: number) => void)
   });
 }
 
-function UploadProgress({ kind, percent }: { kind: "trailer" | "full"; percent: number }) {
+function UploadProgress({ kind, percent }: { kind: "cover" | "trailer" | "full"; percent: number }) {
   const label = uploadLabel(kind);
   return (
     <div className="upload-progress">
@@ -906,9 +997,12 @@ function ReviewPanel({
       <header className="review-head">
         <div>
           <h2>{review.name}</h2>
-          <p>
-            {review.artistName || "Artiste"} · {review.genre}
+          <p className="review-artist">
+            {review.artistAvatarUrl ? <img src={review.artistAvatarUrl} alt="" /> : <span className="mark" aria-hidden="true">Ô</span>}
+            <span>
+            {review.artistName || "Artiste"} · {review.genre}{review.album ? ` · ${review.album}` : ""}
             {review.country ? ` · ${review.country}` : ""} · {accessLabel(review.access)} · {review.deletedAt ? "Supprimé" : statusLabel(review.status)}
+            </span>
           </p>
         </div>
         {review.coverUrl ? <img className="review-cover" src={review.coverUrl} alt="" /> : null}
@@ -992,6 +1086,7 @@ function TitleTable({ titles, admin, busy, onDecide, onReview, onRemove }: { tit
             <th>Titre</th>
             {admin && <th>Artiste</th>}
             <th>Genre</th>
+            <th>Album</th>
             <th>Accès</th>
             <th>Statut</th>
             {admin && <th></th>}
@@ -1003,6 +1098,7 @@ function TitleTable({ titles, admin, busy, onDecide, onReview, onRemove }: { tit
               <td>{title.name}</td>
               {admin && <td>{title.artistName}</td>}
               <td>{title.genre}</td>
+              <td>{title.album || "—"}</td>
               <td>{accessLabel(title.access)}</td>
               <td><span className={`badge ${title.deletedAt ? "deleted" : title.status.toLowerCase()}`}>{title.deletedAt ? "Supprimé" : statusLabel(title.status)}</span></td>
               {admin && (

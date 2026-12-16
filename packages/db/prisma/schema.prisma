@@ -55,6 +55,8 @@ model User {
   plays          Play[]
   deviceTokens   DeviceToken[]
   tickets        Ticket[]
+  favorites      Favorite[]
+  playlists      Playlist[]
 }
 
 model Artist {
@@ -159,6 +161,7 @@ model Title {
   artist            Artist      @relation(fields: [artistId], references: [id])
   name              String
   genre             String
+  album             String?
   country           String?
   description       String?
   coverUrl          String?
@@ -177,9 +180,12 @@ model Title {
   updatedAt         DateTime    @updatedAt
   plays             Play[]
   entitlements      Entitlement[]
+  favorites         Favorite[]
+  playlistItems     PlaylistItem[]
 
   @@index([status])
   @@index([genre])
+  @@index([album])
   @@index([deletedAt])
 }
 
@@ -211,6 +217,42 @@ model Play {
   startedAt    DateTime @default(now())
 
   @@index([titleId])
+}
+
+model Favorite {
+  userId    String
+  titleId   String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     Title    @relation(fields: [titleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, titleId])
+  @@index([userId, createdAt])
+}
+
+model Playlist {
+  id        String         @id @default(cuid())
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  items     PlaylistItem[]
+
+  @@index([userId, updatedAt])
+}
+
+model PlaylistItem {
+  id         String   @id @default(cuid())
+  playlistId String
+  playlist   Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  titleId    String
+  title      Title    @relation(fields: [titleId], references: [id], onDelete: Cascade)
+  position   Int
+  createdAt  DateTime @default(now())
+
+  @@unique([playlistId, titleId])
+  @@index([playlistId, position])
 }
 
 model Ad {

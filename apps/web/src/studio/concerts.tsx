@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import type { Concert } from "./types";
-import { Spinner, money } from "./ui";
+import { ArtistLine, Spinner, money } from "./ui";
 
 export function Concerts({ concerts, onChange }: { concerts: Concert[]; onChange: (concerts: Concert[]) => void }) {
   const [pending, setPending] = useState<string | null>(null);
@@ -40,7 +40,7 @@ export function Concerts({ concerts, onChange }: { concerts: Concert[]; onChange
           <article className="yt-show" key={concert.id}>
             <div>
               <h2>{concert.name}</h2>
-              <p>{concert.artistName} · {new Date(concert.startsAt).toLocaleString("fr-FR")}</p>
+              <p><ArtistLine url={concert.artistAvatarUrl}>{`${concert.artistName} · ${new Date(concert.startsAt).toLocaleString("fr-FR")}`}</ArtistLine></p>
               {concert.description && <p>{concert.description}</p>}
             </div>
             <div className="yt-show-buy">

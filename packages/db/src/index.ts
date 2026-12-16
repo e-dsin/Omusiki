@@ -14,6 +14,7 @@ export async function upsertViewer(input: {
   name: string;
   role?: "SUBSCRIBER" | "ARTIST" | "ADMIN";
   syncRole?: boolean;
+  syncName?: boolean;
 }) {
   const email = input.email.trim().toLowerCase();
   const byProvider = await prisma.user.findUnique({ where: { providerUserId: input.providerUserId } });
@@ -24,7 +25,7 @@ export async function upsertViewer(input: {
     ? await prisma.user.update({
         where: { id: existing.id },
         data: {
-          name: input.name || existing.name,
+          ...(input.syncName && input.name ? { name: input.name } : {}),
           ...(input.syncRole && input.role ? { role: input.role } : {}),
         },
       })
@@ -240,6 +241,7 @@ export async function indexTitle(title: {
   id: string;
   name: string;
   genre: string;
+  album: string | null;
   country: string | null;
   artistName: string;
   status: string;
@@ -252,7 +254,7 @@ export async function indexTitle(title: {
       Authorization: `Bearer ${process.env.MEILI_MASTER_KEY ?? ""}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify([title]),
+    body: JSON.stringify([{ ...title, album: title.album || "" }]),
   });
 }
 

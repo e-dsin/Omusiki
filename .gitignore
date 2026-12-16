@@ -19,6 +19,7 @@ dist-ssr
 gha-creds-*.json
 apps/web/dist
 apps/cms/dist
+apps/api/uploads
 
 # Editor directories and files
 .vscode/*

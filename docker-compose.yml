@@ -48,6 +48,8 @@ services:
       FUNCTIONS_URL: http://functions:3002
     ports:
       - "3001:3001"
+    volumes:
+      - cover_data:/app/apps/api/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -117,3 +119,4 @@ services:
 
 volumes:
   postgres_data:
+  cover_data:

@@ -18,7 +18,9 @@ export interface TitleSummary {
   id: string;
   name: string;
   artistName: string;
+  artistAvatarUrl: string | null;
   genre: string;
+  album: string | null;
   country: string | null;
   coverUrl: string | null;
   access: AccessMode;

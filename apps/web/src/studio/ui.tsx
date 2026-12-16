@@ -24,12 +24,26 @@ export function Spinner() {
 
 const washes = ["#3a2424", "#24323a", "#2a243a", "#243a2e", "#3a3224", "#3a2432"];
 
+export function ArtistFace({ url }: { url?: string | null }) {
+  if (url) return <img className="artist-face" src={url} alt="" />;
+  return <span className="artist-face artist-face-logo" aria-hidden="true">Ô</span>;
+}
+
+export function ArtistLine({ url, children }: { url?: string | null; children: string }) {
+  return (
+    <span className="artist-line">
+      <ArtistFace url={url} />
+      <span>{children}</span>
+    </span>
+  );
+}
+
 export function Thumb({ title }: { title: Title }) {
   const wash = washes[title.id.split("").reduce((sum, char) => sum + char.charCodeAt(0), 0) % washes.length];
   const length = clock(title.durationSeconds);
   return (
     <div className="yt-thumb" style={{ background: wash }}>
-      {title.coverUrl ? <img src={title.coverUrl} alt="" /> : <span>{title.genre}</span>}
+      {title.coverUrl ? <img src={title.coverUrl} alt="" /> : <span className="thumb-logo" aria-hidden="true">Ô</span>}
       <em>{length || accessLabel(title.access)}</em>
     </div>
   );

@@ -2,37 +2,61 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { Account } from "./account";
 import { Concerts } from "./concerts";
+import { Dock } from "./dock";
 import { Home } from "./home";
+import { LibraryPage } from "./library";
 import { Plans } from "./plans";
-import type { Concert, HomeShelves, Plan, Subscription, Title, Viewer } from "./types";
+import { navigate, usePath } from "./route";
+import type { Concert, HomeShelves, Library, NowPlaying, Plan, Subscription, Title, Viewer } from "./types";
 import { Watch } from "./watch";
 
 const nav = [
   ["/", "Accueil", "home"],
+  ["/listes", "Listes", "list"],
   ["/abonnements", "Abonnements", "plans"],
   ["/concerts", "Concerts", "live"],
   ["/compte", "Compte", "user"],
 ] as const;
 
 export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; sessionReady: boolean }) {
-  const path = window.location.pathname;
-  const params = new URLSearchParams(window.location.search);
+  const route = usePath();
+  const url = new URL(route, window.location.origin);
+  const path = url.pathname;
+  const params = url.searchParams;
   const query = params.get("q")?.trim() || "";
   const shared = params.get("titre");
   const watchId = path.startsWith("/titre/") ? decodeURIComponent(path.slice("/titre/".length).split("/")[0] || "") : "";
+  const playlistId = path.startsWith("/listes/") ? decodeURIComponent(path.slice("/listes/".length).split("/")[0] || "") : "";
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [titles, setTitles] = useState<Title[] | null>(null);
   const [shelves, setShelves] = useState<HomeShelves | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [concerts, setConcerts] = useState<Concert[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+  const [session, setSession] = useState<NowPlaying | null>(null);
   const [draft, setDraft] = useState(query);
   const signOut = useRef(onSignOut);
   signOut.current = onSignOut;
 
   useEffect(() => {
+    setDraft(query);
+  }, [query]);
+
+  useEffect(() => {
     if (shared) window.location.replace(`/titre/${encodeURIComponent(shared)}?lecture=bande-annonce`);
   }, [shared]);
+
+  function refreshFavorites() {
+    api<Library>("/api/library").then((library) => {
+      setFavoriteIds(library.favorites.map((title) => title.id));
+    }).catch(() => undefined);
+  }
+
+  useEffect(() => {
+    if (!sessionReady) return;
+    refreshFavorites();
+  }, [sessionReady]);
 
   useEffect(() => {
     if (shared || !sessionReady) return;
@@ -63,7 +87,7 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
       api<HomeShelves>("/api/home").then((rows) => {
         if (!cancel) setShelves(rows);
       }).catch(() => {
-        if (!cancel) setShelves({ recent: [], popular: [], interests: [] });
+        if (!cancel) setShelves({ recent: [], popular: [], interests: [], albums: [] });
       });
     }
     return () => {
@@ -74,7 +98,7 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
   function search(event: FormEvent) {
     event.preventDefault();
     const next = draft.trim();
-    window.location.href = next ? `/recherche?q=${encodeURIComponent(next)}` : "/";
+    navigate(next ? `/recherche?q=${encodeURIComponent(next)}` : "/");
   }
 
   const initial = (viewer?.name || viewer?.email || "?").trim().charAt(0).toUpperCase();
@@ -86,12 +110,15 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
       loading={searching ? titles === null : shelves === null}
       query={searching ? query : ""}
       name={viewer?.name}
+      favoriteIds={favoriteIds}
+      onFavorite={toggleFavorite}
     />
   );
-  if (watchId) page = <Watch id={watchId} catalog={titles || []} />;
+  if (watchId) page = <Watch id={watchId} catalog={titles || []} session={session} onSession={setSession} onFavorite={refreshFavorites} />;
   else if (path === "/abonnements") page = <Plans plans={plans} subscription={subscription} onSubscription={setSubscription} />;
   else if (path === "/concerts") page = <Concerts concerts={concerts} onChange={setConcerts} />;
   else if (path === "/compte") page = <Account viewer={viewer} onSaved={setViewer} onSignOut={onSignOut} />;
+  else if (path === "/listes" || playlistId) page = <LibraryPage playlistId={playlistId} onChanged={refreshFavorites} />;
   else if (path !== "/" && path !== "/recherche") {
     page = (
       <section className="yt-page">
@@ -102,8 +129,25 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
     );
   }
 
+  const here = Boolean(session && watchId && session.title.id === watchId && session.playback.audio !== true);
+
+  async function toggleFavorite(title: Title) {
+    const on = favoriteIds.includes(title.id);
+    try {
+      if (on) {
+        await api(`/api/favorites/${encodeURIComponent(title.id)}`, { method: "DELETE" });
+        setFavoriteIds((ids) => ids.filter((id) => id !== title.id));
+      } else {
+        await api(`/api/favorites/${encodeURIComponent(title.id)}`, { method: "POST", body: "{}" });
+        setFavoriteIds((ids) => ids.includes(title.id) ? ids : [title.id, ...ids]);
+      }
+    } catch {
+      refreshFavorites();
+    }
+  }
+
   return (
-    <div className="studio">
+    <div className={`studio${session ? " has-dock" : ""}${here ? " is-watching" : ""}`}>
       <header className="studio-top">
         <a className="yt-logo" href="/">
           <span className="mark" aria-hidden="true">Ô</span>
@@ -128,6 +172,7 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
         </nav>
         <main className="studio-main">{page}</main>
       </div>
+      {session && <Dock session={session} here={here} onClose={() => setSession(null)} />}
       <nav className="studio-tabs" aria-label="Principal">
         {nav.map(([href, label, icon]) => (
           <a key={href} href={href} aria-current={current(href, path) ? "page" : undefined}>
@@ -142,12 +187,14 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
 
 function current(href: string, path: string) {
   if (href === "/") return path === "/" || path === "/recherche" || path.startsWith("/titre/");
+  if (href === "/listes") return path === "/listes" || path.startsWith("/listes/");
   return path === href;
 }
 
-function Icon({ name }: { name: "home" | "plans" | "live" | "user" | "search" }) {
+function Icon({ name }: { name: "home" | "plans" | "live" | "user" | "search" | "list" }) {
   const paths = {
     home: "M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z",
+    list: "M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4z",
     plans: "M4 5h16v3H4zm0 5h16v9H4zm3 3v3h4v-3z",
     live: "M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5zm0-3a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm7.1 2.2 1.2 1.2a9 9 0 0 1 0 12.2l-1.2 1.2a7.2 7.2 0 0 0 0-14.6zM4.9 6.2a7.2 7.2 0 0 0 0 14.6L3.7 19.6a9 9 0 0 1 0-12.2z",
     user: "M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4zm0 2c-4 0-7 2-7 4.5V20h14v-1.5C19 16 16 14 12 14z",

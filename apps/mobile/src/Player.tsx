@@ -20,18 +20,20 @@ export function Player({
   playbackToken,
   hlsUrl,
   title,
+  compact = false,
 }: {
   playbackId: string;
   playbackToken?: string | null;
   hlsUrl?: string | null;
   title?: string;
+  compact?: boolean;
 }) {
   if (mux && playbackId) {
-    return <MuxPlayer playbackId={playbackId} playbackToken={playbackToken} title={title} />;
+    return <MuxPlayer playbackId={playbackId} playbackToken={playbackToken} title={title} compact={compact} />;
   }
   const uri = streamUri(hlsUrl, playbackId, playbackToken);
   if (!uri) return null;
-  return <LocalPlayer uri={uri} />;
+  return <LocalPlayer uri={uri} compact={compact} />;
 }
 
 function streamUri(hlsUrl: string | null | undefined, playbackId: string, token?: string | null) {
@@ -45,10 +47,12 @@ function MuxPlayer({
   playbackId,
   playbackToken,
   title,
+  compact,
 }: {
   playbackId: string;
   playbackToken?: string | null;
   title?: string;
+  compact: boolean;
 }) {
   const [token, setToken] = useState<string | undefined>(undefined);
   const [ready, setReady] = useState(!playbackToken);
@@ -76,17 +80,19 @@ function MuxPlayer({
     };
   }, [playbackId, playbackToken]);
   if (!ready) return null;
-  return <MuxPlayback playbackId={playbackId} playbackToken={token} title={title} />;
+  return <MuxPlayback playbackId={playbackId} playbackToken={token} title={title} compact={compact} />;
 }
 
 function MuxPlayback({
   playbackId,
   playbackToken,
   title,
+  compact,
 }: {
   playbackId: string;
   playbackToken?: string;
   title?: string;
+  compact: boolean;
 }) {
   const start = useCallback((instance: { play: () => Promise<void> }) => {
     instance.play().catch(() => undefined);
@@ -104,12 +110,12 @@ function MuxPlayback({
     start,
   );
   const View = mux!.MuxVideoView;
-  return <View player={player} controls="native" contentFit="contain" style={styles.player} />;
+  return <View player={player} controls="native" contentFit="contain" style={compact ? styles.playerCompact : styles.player} />;
 }
 
-export function LocalPlayer({ uri }: { uri: string }) {
+export function LocalPlayer({ uri, compact = false }: { uri: string; compact?: boolean }) {
   const player = useVideoPlayer(uri, (instance) => {
     instance.play();
   });
-  return <VideoView player={player} style={styles.player} nativeControls contentFit="contain" />;
+  return <VideoView player={player} style={compact ? styles.playerCompact : styles.player} nativeControls contentFit="contain" />;
 }
