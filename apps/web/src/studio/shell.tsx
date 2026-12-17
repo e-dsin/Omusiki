@@ -182,7 +182,7 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
       onFavorite={toggleFavorite}
     />
   );
-  if (watchId) page = <Watch id={watchId} catalog={titles || []} session={session} onSession={setSession} onFavorite={refreshFavorites} />;
+  if (watchId) page = <Watch id={watchId} catalog={titles || []} session={session} onSession={setSession} onFavorite={refreshFavorites} onClose={() => setSession(null)} />;
   else if (path === "/abonnements") page = <Plans plans={plans} subscription={subscription} onSubscription={setSubscription} />;
   else if (path === "/concerts") page = <Concerts concerts={concerts} onChange={setConcerts} />;
   else if (path === "/compte") page = <Account viewer={viewer} onSaved={setViewer} onSignOut={onSignOut} />;
@@ -215,7 +215,7 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
   }
 
   return (
-    <div className={`studio${session ? " has-dock" : ""}${here ? " is-watching" : ""}`}>
+    <div className={`studio${session ? " has-dock" : ""}${here ? " is-watching" : ""}${watchId ? " is-player" : ""}`}>
       <header className="studio-top">
         <a className="yt-logo" href="/">
           <span className="mark" aria-hidden="true">Ô</span>
@@ -296,7 +296,7 @@ export function Studio({ onSignOut, sessionReady }: { onSignOut: () => void; ses
         </nav>
         <main className="studio-main">{page}</main>
       </div>
-      {session && <Dock session={session} here={here} onClose={() => setSession(null)} />}
+      {session && <Dock session={session} queue={titles || []} here={here} expanded={Boolean(watchId)} onSession={setSession} />}
       <nav className="studio-tabs" aria-label="Principal">
         {nav.map(([href, label, icon]) => (
           <a key={href} href={href} aria-current={current(href, path) ? "page" : undefined}>
